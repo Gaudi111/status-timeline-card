@@ -3,8 +3,9 @@
  * Daily on/off timelines for up to 3 entities (grouped bars), configurable
  * logical day (e.g. 04:00 -> 04:00), up to 10 days, total on-time and duty
  * cycle per bar, per-entity colors, OFF-state mapping and in-bar duration labels.
- * Range mode: one entity split into named states (numeric ranges and/or text
- * matches), each drawn in its own color, plus an "Outside range" state.
+ * Display mode per entity: On/Off (state mapping), Single range (one numeric
+ * threshold) or Multiple ranges (up to 4 adjacent numeric ranges plus below /
+ * above, each mapped to a status with its own color).
  *
  * Versioning: YYYY.MM for the first release of a month, YYYY.MM.S for later
  * releases in the same month (see CHANGELOG.md).
@@ -26,13 +27,16 @@ const UNAV_STATES = ["unavailable", "unknown", "none", ""];
 const DEFAULT_ON_STATES = ["on", "open", "home", "playing", "heat", "cool", "heating", "cooling", "active", "detected", "true"];
 const DUTY_BASES = ["elapsed", "window", "available"];
 const RUNNING_INDICATORS = ["box", "badge", "none"];
-const DISPLAY_MODES = ["on_off", "range"];
-const MAX_EDITOR_STATES = 4;   // visual editor slots; YAML accepts any number of states
-const RANGE_PALETTE = ["#2196f3", "#ff9800", "#4caf50", "#e91e63", "#9c27b0", "#00bcd4", "#795548", "#cddc39"];
-const DEFAULT_OUTSIDE_COLOR = "var(--secondary-text-color, #727272)";
+const DISPLAY_MODES = ["on_off", "single_range", "multi_range"];
+const MAX_RANGES = 4;
+const RANGE_OPS = ["<", "<="];
+const RANGE_PALETTE = ["#2196f3", "#ff9800", "#4caf50", "#e91e63", "#9c27b0", "#00bcd4"];
+// Home Assistant theme color names returned by the ui_color selector -> CSS variables
+const UI_COLORS = ["primary", "accent", "red", "pink", "purple", "deep-purple", "indigo", "blue", "light-blue",
+  "cyan", "teal", "green", "light-green", "lime", "yellow", "amber", "orange", "deep-orange", "brown",
+  "light-grey", "grey", "dark-grey", "blue-grey", "black", "white", "disabled"];
 
 const DEFAULTS = {
-  display_mode: "on_off",
   days: 7,
   include_today: true,
   day_start: "00:00",
@@ -68,8 +72,6 @@ const DEFAULTS = {
   unavailable_color: "",
   min_duration: 0,
   show_legend: true,
-  outside_name: "",
-  outside_color: "",
 };
 
 const I18N = {
@@ -77,21 +79,21 @@ const I18N = {
     total: "Total", avg: "avg/day", days: "days", loading: "Loading history…",
     error: "Error loading history", not_found: "Entity not found", on: "On", off: "Off",
     unavailable: "Unavailable", duty: "Duty cycle", threshold: "threshold", since: "since",
-    on_short: "ON", running: "Running – total is increasing", outside: "Outside range",
+    on_short: "ON", running: "Running – total is increasing",
     basis_elapsed: "of elapsed time", basis_window: "of full day", basis_available: "of available time",
   },
   es: {
     total: "Total", avg: "prom/día", days: "días", loading: "Cargando historial…",
     error: "Error al cargar el historial", not_found: "Entidad no encontrada", on: "Encendido",
     off: "Apagado", unavailable: "No disponible", duty: "Ciclo de trabajo", threshold: "umbral", since: "desde",
-    on_short: "ON", running: "En marcha – el total está aumentando", outside: "Fuera de rango",
+    on_short: "ON", running: "En marcha – el total está aumentando",
     basis_elapsed: "del tiempo transcurrido", basis_window: "del día completo", basis_available: "del tiempo disponible",
   },
   pt: {
     total: "Total", avg: "média/dia", days: "dias", loading: "A carregar histórico…",
     error: "Erro ao carregar histórico", not_found: "Entidade não encontrada", on: "Ligado",
     off: "Desligado", unavailable: "Indisponível", duty: "Ciclo de trabalho", threshold: "limiar", since: "desde",
-    on_short: "ON", running: "Em funcionamento – o total está a aumentar", outside: "Fora do intervalo",
+    on_short: "ON", running: "Em funcionamento – o total está a aumentar",
     basis_elapsed: "do tempo decorrido", basis_window: "do dia completo", basis_available: "do tempo disponível",
   },
 };
@@ -222,12 +224,13 @@ function isNumericRule(state, ec) {
  *  invert swaps on/off (never unav).
  */
 function classify(state, ec) {
-  if (ec._states) return classifyRange(state, ec._states);
+  if (ec._bands) return classifyMulti(state, ec);
   const s = String(state ?? "").trim().toLowerCase();
   if (ec._offStates.includes(s)) return ec.invert ? "on" : "off";
   if (UNAV_STATES.includes(s)) return "unav";
   let on;
-  if (hasThreshold(ec) && !isNaN(parseFloat(s))) on = parseFloat(s) > Number(ec.on_above);
+  if (hasThreshold(ec) && !isNaN(parseFloat(s)))
+    on = ec._thrInc ? parseFloat(s) >= Number(ec.on_above) : parseFloat(s) > Number(ec.on_above);
   else on = ec._onStates.includes(s);
   if (ec.invert) on = !on;
   return on ? "on" : "off";
@@ -255,93 +258,102 @@ function buildIntervals(changes, now, ec) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Range mode                                                          */
+/* Multiple ranges                                                     */
 /* ------------------------------------------------------------------ */
+
 function _numOpt(v) {
   if (v === null || v === undefined || v === "") return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : NaN;
 }
-/** Human-readable range, e.g. "≥ 5 and < 150", "> 150", "= 0". */
-function rangeText(r) {
-  if (!r) return "";
-  if (r.lo === r.hi) return `= ${r.lo}`;
-  const p = [];
-  if (r.lo !== -Infinity) p.push(`${r.loInc ? "≥" : ">"} ${r.lo}`);
-  if (r.hi !== Infinity) p.push(`${r.hiInc ? "≤" : "<"} ${r.hi}`);
-  return p.join(" and ") || "any value";
+function inBand(v, b) {
+  return (v > b.lo || (b.loInc && v === b.lo)) && (v < b.hi || (b.hiInc && v === b.hi));
 }
-function inRange(v, r) {
-  return (v > r.lo || (r.loInc && v === r.lo)) && (v < r.hi || (r.hiInc && v === r.hi));
+/** Band as text, e.g. "x < 5", "5 ≤ x < 150", "x ≥ 260". */
+function bandText(b) {
+  if (b.lo === -Infinity) return `x ${b.hiInc ? "≤" : "<"} ${b.hi}`;
+  if (b.hi === Infinity) return `x ${b.loInc ? "≥" : ">"} ${b.lo}`;
+  return `${b.lo} ${b.loInc ? "≤" : "<"} x ${b.hiInc ? "≤" : "<"} ${b.hi}`;
 }
-/** True when two ranges share at least one value (a shared inclusive boundary counts). */
-function rangesOverlap(a, b) {
-  let lo, loInc, hi, hiInc;
-  if (a.lo > b.lo) { lo = a.lo; loInc = a.loInc; } else if (b.lo > a.lo) { lo = b.lo; loInc = b.loInc; }
-  else { lo = a.lo; loInc = a.loInc && b.loInc; }
-  if (a.hi < b.hi) { hi = a.hi; hiInc = a.hiInc; } else if (b.hi < a.hi) { hi = b.hi; hiInc = b.hiInc; }
-  else { hi = a.hi; hiInc = a.hiInc && b.hiInc; }
-  if (lo < hi) return true;
-  return lo === hi && loInc && hiInc && Number.isFinite(lo);
+/** ui_color names (e.g. "red", "primary") -> theme variable; "none"/"state"/"" -> null (default). */
+function resolveStatusColor(v) {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "string") return v;
+  const s = v.trim().toLowerCase();
+  if (!s || s === "none" || s === "state" || s === "default") return null;
+  if (UI_COLORS.includes(s)) return `var(--${s}-color)`;
+  return v.trim();
 }
 /**
- * Normalizes `states:` (range mode). Each state: name, color, and a numeric range
- * (gt | gte and/or lt | lte) and/or a `match` list of text states. Throws on invalid input.
+ * multi_range: below + up to 4 adjacent ranges + above. Only range 1 has a min;
+ * every later range starts where the previous one ends (its min operator is the
+ * complement of the previous max operator), so there are no gaps or overlaps.
+ * Statuses are case-insensitive; rows with the same status share one color (first wins).
+ * Returns { bands, statuses, dutyKeys, notes }. Throws on invalid input.
  */
-function normalizeStates(list) {
-  if (list === null || list === undefined) return [];
-  if (!Array.isArray(list)) throw new Error("states must be a list (see README → Range mode).");
-  return list.map((raw, i) => {
-    const s = raw && typeof raw === "object" ? raw : {};
-    const name = String(s.name ?? "").trim() || `State ${i + 1}`;
-    const label = `State ${i + 1} ("${name}")`;
-    const v = { gt: _numOpt(s.gt), gte: _numOpt(s.gte), lt: _numOpt(s.lt), lte: _numOpt(s.lte) };
-    for (const [k, x] of Object.entries(v)) if (Number.isNaN(x)) throw new Error(`${label}: ${k} must be a number.`);
-    if (v.gt !== null && v.gte !== null) throw new Error(`${label}: use either gt (>) or gte (≥), not both.`);
-    if (v.lt !== null && v.lte !== null) throw new Error(`${label}: use either lt (<) or lte (≤), not both.`);
-    const match = toList(s.match, []);
-    const hasRange = Object.values(v).some((x) => x !== null);
-    if (!hasRange && !match.length)
-      throw new Error(`${label}: define a numeric range (gt/gte and/or lt/lte) or a match list.`);
-    let range = null;
-    if (hasRange) {
-      range = { lo: v.gt ?? v.gte ?? -Infinity, loInc: v.gte !== null, hi: v.lt ?? v.lte ?? Infinity, hiInc: v.lte !== null };
-      if (range.lo > range.hi || (range.lo === range.hi && !(range.loInc && range.hiInc)))
-        throw new Error(`${label}: the range is empty (${rangeText(range)}).`);
-    }
-    return { name, color: colorOr(s.color, RANGE_PALETTE[i % RANGE_PALETTE.length], `${label} color`), range, match };
+function parseMultiRange(e, label) {
+  const list = Array.isArray(e.ranges) ? e.ranges : [];
+  if (!list.length) throw new Error(`${label}: multi_range needs at least one range.`);
+  if (list.length > MAX_RANGES) throw new Error(`${label}: up to ${MAX_RANGES} ranges are supported.`);
+  const statuses = [];
+  const statusIdx = (row, fallback, where) => {
+    const r = row && typeof row === "object" ? row : {};
+    const name = String(r.status ?? "").trim() || fallback;
+    const key = name.toLowerCase();
+    let k = statuses.findIndex((s) => s.key === key);
+    if (k < 0) { statuses.push({ key, name, color: null, rows: [] }); k = statuses.length - 1; }
+    const col = resolveStatusColor(r.color);
+    if (statuses[k].color === null && col !== null) statuses[k].color = colorOr(col, null, `${label} ${where} color`);
+    return k;
+  };
+  const op = (v, def, where) => {
+    const o = v === undefined || v === null || v === "" ? def : String(v).trim();
+    if (!RANGE_OPS.includes(o)) throw new Error(`${label}: ${where} must be "<" or "<=".`);
+    return o;
+  };
+  const num = (v, where) => {
+    const n = _numOpt(v);
+    if (n === null || Number.isNaN(n)) throw new Error(`${label}: ${where} must be a number.`);
+    return n;
+  };
+  const first = list[0] && typeof list[0] === "object" ? list[0] : {};
+  const min = num(first.min, "range 1 min");
+  const minOp = op(first.min_op, "<=", "range 1 min_op");
+  const bands = [{ lo: -Infinity, loInc: false, hi: min, hiInc: minOp === "<", k: statusIdx(e.below, "Below range", "below") }];
+  let lo = min, loInc = minOp === "<=";
+  list.forEach((raw, j) => {
+    const r = raw && typeof raw === "object" ? raw : {};
+    const m = _numOpt(r.min);
+    if (j > 0 && m !== null && m !== lo)
+      throw new Error(`${label}: range ${j + 1} must start where range ${j} ends (${lo}). Ranges are adjacent: leave min empty from range 2 on.`);
+    const max = num(r.max, `range ${j + 1} max`);
+    const maxOp = op(r.max_op, "<", `range ${j + 1} max_op`);
+    if (!(max > lo)) throw new Error(`${label}: range ${j + 1} max (${max}) must be greater than its min (${lo}).`);
+    bands.push({ lo, loInc, hi: max, hiInc: maxOp === "<=", k: statusIdx(r, `Range ${j + 1}`, `range ${j + 1}`) });
+    lo = max; loInc = maxOp === "<";
   });
-}
-/** Throws when two numeric ranges overlap or the same text is matched by two states. */
-function validateStates(states) {
-  for (let i = 0; i < states.length; i++) {
-    for (let j = i + 1; j < states.length; j++) {
-      const a = states[i], b = states[j];
-      if (a.range && b.range && rangesOverlap(a.range, b.range))
-        throw new Error(`States "${a.name}" (${rangeText(a.range)}) and "${b.name}" (${rangeText(b.range)}) overlap. ` +
-          "Ranges must not share any value: use > / ≥ and < / ≤ so a boundary belongs to only one state.");
-      const dup = a.match.find((m) => b.match.includes(m));
-      if (dup !== undefined) throw new Error(`Text state "${dup}" is matched by both "${a.name}" and "${b.name}".`);
-    }
+  bands.push({ lo, loInc, hi: Infinity, hiInc: false, k: statusIdx(e.above, "Above range", "above") });
+  statuses.forEach((s, k) => { if (s.color === null) s.color = RANGE_PALETTE[k % RANGE_PALETTE.length]; });
+  bands.forEach((b) => statuses[b.k].rows.push(bandText(b)));
+  const notes = [];
+  for (let j = 1; j < bands.length; j++)
+    if (bands[j].k === bands[j - 1].k) notes.push(`${label}: "${bandText(bands[j - 1])}" and "${bandText(bands[j])}" have the same status (${statuses[bands[j].k].name}); they could be one range.`);
+  const dutyKeys = [];
+  for (const n of toList(e.duty_states, [])) {
+    const k = statuses.findIndex((s) => s.key === n);
+    if (k < 0) throw new Error(`${label}: duty_states "${n}" is not one of the statuses (${statuses.map((s) => s.name).join(", ")}).`);
+    if (!dutyKeys.includes(`s${k}`)) dutyKeys.push(`s${k}`);
   }
+  return { bands, statuses, dutyKeys, notes };
 }
-/**
- * Range-mode classification -> "s<index>", "out" (outside range) or "unav".
- *  1. text listed in a state's match list   (can also map e.g. "unavailable")
- *  2. numeric value inside a state's range  (otherwise "out")
- *  3. unavailable / unknown                 -> "unav"
- *  4. any other text                        -> "out"
- */
-function classifyRange(state, states) {
-  const s = String(state ?? "").trim().toLowerCase();
-  for (let i = 0; i < states.length; i++) if (states[i].match.includes(s)) return `s${i}`;
+/** multi_range classification -> "s<status index>" or "unav" (unavailable / non-numeric). */
+function classifyMulti(state, ec) {
+  const s = String(state ?? "").trim();
   if (s !== "" && Number.isFinite(Number(s))) {
     const v = Number(s);
-    for (let i = 0; i < states.length; i++) if (states[i].range && inRange(v, states[i].range)) return `s${i}`;
-    return "out";
+    for (const b of ec._bands) if (inBand(v, b)) return `s${b.k}`;
   }
-  if (UNAV_STATES.includes(s)) return "unav";
-  return "out";
+  return "unav";
 }
 /**
  * min_duration smoothing: a segment shorter than minMs is absorbed into the previous
@@ -352,7 +364,7 @@ function classifyRange(state, states) {
 function smoothIntervals(intervals, minMs) {
   if (!(minMs > 0) || intervals.length < 2) return intervals;
   const out = [];
-  let pending = false;   // last pushed segment is short and waiting to take the next class
+  let pending = false;
   intervals.forEach((it, i) => {
     const last = out[out.length - 1];
     const contiguous = last && last.b === it.a;
@@ -363,7 +375,6 @@ function smoothIntervals(intervals, minMs) {
     out.push({ ...it });
     if (short) pending = true;
   });
-  // merge neighbours that ended up with the same class
   const merged = [];
   for (const it of out) {
     const last = merged[merged.length - 1];
@@ -512,10 +523,47 @@ function normalizeEntities(c) {
       show_value: e.show_value ?? c.show_value,
       show_on_duration: (e.show_on_duration ?? c.show_on_duration) !== false,
       show_off_duration: (e.show_off_duration ?? c.show_off_duration) === true,
+      display_mode: e.display_mode ?? c.display_mode,
       _onStates: toList(e.on_states ?? c.on_states, DEFAULT_ON_STATES),
       _offStates: toList(e.off_states ?? c.off_states, []),
     };
   });
+}
+
+/**
+ * Resolves the entity display mode (entity keys override card-level defaults).
+ *  on_off       : state mapping (on_states / off_states / invert)
+ *  single_range : threshold + threshold_op (> or >=) + on_when (above | below)
+ *                 Legacy on_above / invert map here automatically.
+ *  multi_range  : below / ranges (1-4, adjacent) / above, each with a status; duty_states optional
+ */
+function prepareEntityMode(e, i, c) {
+  const label = `Entity ${i + 1} (${e.entity})`;
+  let mode = e.display_mode;
+  if (mode === undefined || mode === null || mode === "")
+    mode = hasThreshold(e) || _numOpt(e.threshold) !== null ? "single_range" : "on_off";
+  if (!DISPLAY_MODES.includes(mode))
+    throw new Error(`${label}: invalid display_mode "${mode}". Use one of: ${DISPLAY_MODES.join(", ")}.`);
+  e.display_mode = mode;
+  e._minDurMs = Math.max(0, Number(e.min_duration ?? c.min_duration) || 0) * 1000;
+  e._bands = null; e._states = null; e._dutyKeys = null; e._notes = []; e._thrInc = false;
+  if (mode === "on_off") {
+    e.on_above = null;
+  } else if (mode === "single_range") {
+    const t = _numOpt(e.threshold ?? e.on_above);
+    if (t === null || Number.isNaN(t)) throw new Error(`${label}: single_range needs a numeric threshold.`);
+    const op = String(e.threshold_op ?? ">").trim();
+    if (op !== ">" && op !== ">=") throw new Error(`${label}: threshold_op must be ">" or ">=".`);
+    const when = e.on_when !== undefined && e.on_when !== null && e.on_when !== ""
+      ? String(e.on_when).trim().toLowerCase() : (e.invert ? "below" : "above");
+    if (when !== "above" && when !== "below") throw new Error(`${label}: on_when must be "above" or "below".`);
+    e.on_above = t; e._thrInc = op === ">="; e.invert = when === "below";
+  } else {
+    const m = parseMultiRange(e, label);
+    e._bands = m.bands; e._states = m.statuses; e._dutyKeys = m.dutyKeys; e._notes = m.notes;
+    e.on_above = null; e.invert = false;
+  }
+  return e;
 }
 
 /** Returns a list of invalid color options (used by the visual editor). */
@@ -525,11 +573,13 @@ function invalidColors(cfg) {
   check(cfg.on_color, "on_color");
   check(cfg.off_color, "off_color");
   check(cfg.unavailable_color, "unavailable_color");
-  check(cfg.outside_color, "outside_color");
-  if (Array.isArray(cfg.states))
-    cfg.states.forEach((s, i) => { if (s && typeof s === "object") check(s.color, `State ${i + 1} color`); });
   const raw = Array.isArray(cfg.entities) ? cfg.entities : [];
-  raw.forEach((e, i) => { if (e && typeof e === "object") check(e.color, `Entity ${i + 1} color`); });
+  raw.forEach((e, i) => {
+    if (!e || typeof e !== "object") return;
+    check(e.color, `Entity ${i + 1} color`);
+    const rows = [["below", e.below], ...(Array.isArray(e.ranges) ? e.ranges : []).map((r, k) => [`range ${k + 1}`, r]), ["above", e.above]];
+    for (const [w, r] of rows) if (r && typeof r === "object") check(resolveStatusColor(r.color) ?? undefined, `Entity ${i + 1} ${w} color`);
+  });
   return bad;
 }
 
@@ -578,20 +628,11 @@ class StatusTimelineCard extends HTMLElement {
     c.row_height = Math.min(48, Math.max(8, Number(c.row_height) || autoH));
     c._offColor = colorOr(c.off_color, DEFAULT_OFF_COLOR, "off_color");
     c._unavColor = colorOr(c.unavailable_color, DEFAULT_UNAV_COLOR, "unavailable_color");
-    if (!DISPLAY_MODES.includes(c.display_mode))
-      throw new Error(`Invalid display_mode "${c.display_mode}". Use one of: ${DISPLAY_MODES.join(", ")}.`);
-    c._minDurMs = Math.max(0, Number(c.min_duration) || 0) * 1000;
-    c._outsideColor = colorOr(c.outside_color, DEFAULT_OUTSIDE_COLOR, "outside_color");
-    c._range = c.display_mode === "range";
-    c._states = null;
-    if (c._range) {
-      if (c._entities.length > 1)
-        throw new Error("display_mode: range supports a single entity. Remove the other entities or use display_mode: on_off.");
-      c._states = normalizeStates(c.states);
-      if (!c._states.length) throw new Error("display_mode: range needs at least one entry in states.");
-      validateStates(c._states);
-      for (const e of c._entities) { e._states = c._states; e.on_above = null; e.invert = false; }
-    }
+    c._entities.forEach((e, i) => prepareEntityMode(e, i, c));
+    // Total / duty columns exist when at least one entity has a duty cycle (On/Off, Single range,
+    // or Multiple ranges with duty_states).
+    c._anyDuty = c._entities.some((e) => !e._bands || e._dutyKeys.length > 0);
+    c._anyMulti = c._entities.some((e) => !!e._bands);
 
     const ids = c._entities.map((e) => e.entity).join("|");
     if (!this._config || this._ids !== ids) { this._history = null; this._fetchedFrom = Infinity; }
@@ -652,26 +693,22 @@ class StatusTimelineCard extends HTMLElement {
   }
 
   _statusText(cls) { return this._t(cls === "unav" ? "unavailable" : cls); }
-  /** Range mode: index into states (states.length = Outside range) or null (unavailable / on-off). */
-  _stateIdx(cls) {
-    const st = this._config._states;
-    if (!st) return null;
-    if (cls === "out") return st.length;
+  /** Multiple ranges: status index for a class ("s<k>"), or null. */
+  _stateIdx(ec, cls) {
+    if (!ec?._states) return null;
     const m = /^s(\d+)$/.exec(cls);
     return m ? Number(m[1]) : null;
   }
-  _stateColor(idx) {
-    const st = this._config._states;
-    if (!st) return null;
-    return idx < st.length ? st[idx]?.color : this._config._outsideColor;
+  _stateColor(ec, idx) {
+    const st = ec?._states;
+    return st && Number.isInteger(idx) && idx >= 0 && idx < st.length ? st[idx].color : null;
   }
-  _outsideName() { return String(this._config.outside_name || "").trim() || this._t("outside"); }
-  /** Display text for any class: on / off / unav / s<n> / out. */
-  _clsText(cls) {
-    const idx = this._stateIdx(cls);
-    if (idx === null) return this._statusText(cls);
-    return idx < this._config._states.length ? this._config._states[idx].name : this._outsideName();
+  /** Display text for any class of an entity: on / off / unav / s<k>. */
+  _clsText(ec, cls) {
+    const idx = this._stateIdx(ec, cls);
+    return idx === null ? this._statusText(cls) : ec._states[idx].name;
   }
+  _rangeKeys(ec) { return ec?._states ? [...ec._states.map((_, k) => `s${k}`), "unav"] : []; }
 
   /** Formatted current value with unit and the entity's display precision (e.g. "152.3 W"). */
   _valueText(st) {
@@ -698,7 +735,7 @@ class StatusTimelineCard extends HTMLElement {
 
   /** "On for" / "Off for" duration of the current period, if enabled for this entity and state. */
   _periodInfo(e, now, tz) {
-    const wanted = this._config._range ? (e.cur !== "unav" && e.ec.show_on_duration)
+    const wanted = e.ec._bands ? (e.cur !== "unav" && e.ec.show_on_duration)
       : (e.cur === "on" && e.ec.show_on_duration) || (e.cur === "off" && e.ec.show_off_duration);
     if (!wanted || !this._history) return null;
     const p = currentPeriod(e.intervals, e.cur, this._fetchedFrom);
@@ -793,12 +830,13 @@ class StatusTimelineCard extends HTMLElement {
   _chipHtml(e, i, now, tz) {
     if (!e.st) return `<div class="chip missing" data-e="${i}"><span class="dot"></span>${esc(this._t("not_found"))}: ${esc(e.ec.entity)}</div>`;
     const icon = e.ec.icon || e.st.attributes.icon || "";
-    if (this._config._range) return this._rangeChipHtml(e, i, now, tz, icon);
+    if (e.ec._bands) return this._rangeChipHtml(e, i, now, tz, icon);
     const numeric = isNumericRule(e.st.state, e.ec);
     let valueHtml = "", badge, tip;
     if (numeric) {
       const val = this._valueText(e.st);
-      const cmp = parseFloat(e.st.state) > Number(e.ec.on_above) ? ">" : "≤";
+      const v = parseFloat(e.st.state), t = Number(e.ec.on_above), inc = !!e.ec._thrInc;
+      const cmp = (inc ? v >= t : v > t) ? (inc ? "≥" : ">") : (inc ? "<" : "≤");
       badge = this._statusText(e.cur);
       tip = `${e.ec.entity} · ${val} ${cmp} ${this._thresholdText(e)} (${this._t("threshold")})${e.ec.invert ? " · invert" : ""} → ${badge}`;
       if (e.ec.show_value !== false) valueHtml = `<span class="val">${esc(val)}</span>`;
@@ -816,25 +854,26 @@ class StatusTimelineCard extends HTMLElement {
       </div>`;
   }
 
-  /** Range-mode chip: "value | <state name> · 2h 15m", badge in the state color. */
+  /** Multiple-ranges chip: "value | <status> · 2h 15m", badge in the status color. */
   _rangeChipHtml(e, i, now, tz, icon) {
-    const idx = this._stateIdx(e.cur);
+    const idx = this._stateIdx(e.ec, e.cur);
     const val = this._valueText(e.st);
     const raw = String(e.st.state ?? "").trim();
     const numeric = raw !== "" && Number.isFinite(Number(raw));
-    const badge = this._clsText(e.cur);
+    const badge = this._clsText(e.ec, e.cur);
     let tip = `${e.ec.entity} · ${val} → ${badge}`;
     const per = this._periodInfo(e, now, tz);
     if (per) tip += ` · ${per.sinceTxt} (${per.dur})`;
     const valueHtml = numeric && e.ec.show_value !== false ? `<span class="val">${esc(val)}</span>` : "";
     const durHtml = per ? `<span class="dur">${esc(per.dur)}</span>` : "";
-    const badgeAttr = idx === null ? "" : ` data-s="${idx}"`;
+    const badgeAttr = idx === null ? "" : ` data-s="${i}:${idx}"`;
     return `<div class="chip ${idx === null ? "unav" : "rng"}" data-i="${i}" data-e="${i}" title="${esc(tip)}">
         <span class="ico">${icon ? `<ha-icon icon="${esc(icon)}"></ha-icon>` : `<ha-state-icon data-i="${i}"></ha-state-icon>`}</span>
         <span class="nm">${esc(e.name)}</span>
         ${valueHtml}<span class="badge${idx === null ? "" : " st"}"${badgeAttr}>${esc(badge)}${durHtml}</span>
       </div>`;
   }
+
   /** Applies colors and numeric layout values through the CSSOM (never via HTML strings). */
   _applyStyles(root, ents) {
     const card = root.querySelector("ha-card");
@@ -847,9 +886,10 @@ class StatusTimelineCard extends HTMLElement {
       const e = ents[Number(el.dataset.e)];
       if (e && el.style) el.style.setProperty("--c", e.ec.color);
     }
-    // Range-mode state colors (after data-e, so a block inherits/overrides its track color).
+    // Status colors (after data-e, so a block overrides its track color). data-s = "<entity>:<status>"
     for (const el of root.querySelectorAll("[data-s]")) {
-      const col = this._stateColor(Number(el.dataset.s));
+      const [ei, k] = String(el.dataset.s).split(":").map(Number);
+      const col = this._stateColor(ents[ei]?.ec, k);
       if (col && el.style) el.style.setProperty("--c", col);
     }
     for (const el of root.querySelectorAll("[data-p]")) {
@@ -878,18 +918,15 @@ class StatusTimelineCard extends HTMLElement {
     const dateFmt = new Intl.DateTimeFormat(lang, { weekday: "short", day: "2-digit", month: "2-digit", timeZone: "UTC" });
     const multi = ents.length > 1;
     const basisTxt = this._t(`basis_${c.duty_cycle_basis}`);
-    const range = c._range;
-    const showTotal = c.show_total && !range;        // range mode: no total / duty cycle columns
-    const showDuty = c.show_duty_cycle && !range;
-    // Range-mode classes in display order: states, outside range, unavailable
-    const rangeKeys = range ? [...c._states.map((_, k) => `s${k}`), "out", "unav"] : [];
-    const breakdown = (ms) => rangeKeys.filter((k) => ms[k] > 0)
-      .map((k) => `${this._clsText(k)} ${formatDuration(ms[k], c.total_format)}`).join(" · ");
+    const showTotal = c.show_total && c._anyDuty;
+    const showDuty = c.show_duty_cycle && c._anyDuty;
+    const breakdown = (ec, ms) => this._rangeKeys(ec).filter((k) => ms[k] > 0)
+      .map((k) => `${this._clsText(ec, k)} ${formatDuration(ms[k], c.total_format)}`).join(" · ");
 
     for (const e of ents) {
       e.name = e.ec.name || e.st?.attributes?.friendly_name || e.ec.entity;
       e.intervals = this._history && e.st
-        ? smoothIntervals(buildIntervals(this._changes(e.ec.entity), now, e.ec), c._minDurMs) : [];
+        ? smoothIntervals(buildIntervals(this._changes(e.ec.entity), now, e.ec), e.ec._minDurMs) : [];
       e.cur = e.st ? classify(e.st.state, e.ec) : "unav";
       e.totalOn = 0; e.totalBase = 0; e.days = 0; e.totalMs = {};
     }
@@ -922,25 +959,28 @@ class StatusTimelineCard extends HTMLElement {
       }
 
       const bars = ents.map((e, i) => {
-        const { blocks, onMs, unavMs, ms } = clipToWindow(e.intervals, r.start, r.end, now);
-        const dc = dutyCycle(onMs, elapsed, span, unavMs, c.duty_cycle_basis);
+        const multiR = !!e.ec._bands;
+        const hasDuty = !multiR || e.ec._dutyKeys.length > 0;
+        const { blocks, onMs: rawOn, unavMs, ms } = clipToWindow(e.intervals, r.start, r.end, now);
+        // Multiple ranges: "on" time = time in the statuses selected in duty_states
+        const onMs = multiR ? e.ec._dutyKeys.reduce((s, k) => s + (ms[k] || 0), 0) : rawOn;
+        const dc = hasDuty ? dutyCycle(onMs, elapsed, span, unavMs, c.duty_cycle_basis) : null;
         if (elapsed > 0 && e.st) {
           e.totalOn += onMs; e.days++;
           if (dc) e.totalBase += dc.base;
           for (const [k, v] of Object.entries(ms)) e.totalMs[k] = (e.totalMs[k] || 0) + v;
         }
         const blocksHtml = blocks
-          .filter((b) => (range ? b.c !== "unav" : b.c === "on") || (b.c === "unav" && c.show_unavailable))
+          .filter((b) => (multiR ? b.c !== "unav" : b.c === "on") || (b.c === "unav" && c.show_unavailable))
           .map((b) => {
             const left = ((b.a - r.start) / span) * 100;
             const width = ((b.b - b.a) / span) * 100;
             const dur = formatDuration(b.b - b.a, "hm");
-            const tip = `${e.name} · ${this._clsText(b.c)}: ${this._fmtTime(b.a, tz, r.dateUtc)} → ${this._fmtTime(b.b, tz, r.dateUtc)} (${dur})`;
-            const filled = b.c !== "unav";
-            const showV = c.show_block_values && filled && (b.b - b.a) >= Number(c.block_value_min_ms || 0);
-            const sIdx = range ? this._stateIdx(b.c) : null;
+            const tip = `${e.name} · ${this._clsText(e.ec, b.c)}: ${this._fmtTime(b.a, tz, r.dateUtc)} → ${this._fmtTime(b.b, tz, r.dateUtc)} (${dur})`;
+            const showV = c.show_block_values && b.c !== "unav" && (b.b - b.a) >= Number(c.block_value_min_ms || 0);
+            const sIdx = multiR ? this._stateIdx(e.ec, b.c) : null;
             const cls = sIdx !== null ? "st" : b.c === "on" ? "on" : "unav";
-            const sAttr = sIdx !== null ? ` data-s="${sIdx}"` : "";
+            const sAttr = sIdx !== null ? ` data-s="${i}:${sIdx}"` : "";
             return `<div class="blk ${cls}"${sAttr} style="left:${left.toFixed(3)}%;width:${Math.max(width, 0.15).toFixed(3)}%" title="${esc(tip)}">${showV ? `<span class="v">${esc(dur)}</span>` : ""}</div>`;
           }).join("");
 
@@ -949,19 +989,20 @@ class StatusTimelineCard extends HTMLElement {
         const row = i + 1;
 
         // Running indicator: current period + entity currently ON -> total is increasing.
-        const running = live && e.cur === "on" && !!this._history && c.running_indicator !== "none";
+        const isOn = multiR ? e.ec._dutyKeys.includes(e.cur) : e.cur === "on";
+        const running = hasDuty && live && isOn && !!this._history && c.running_indicator !== "none";
         const totalTxt = elapsed > 0 ? esc(formatDuration(onMs, c.total_format)) : "–";
         let totalInner = totalTxt, totalCls = "total";
         if (running && c.running_indicator === "box") { totalInner = `<span class="run-box">${totalTxt}</span>`; totalCls += " running"; }
         if (running && c.running_indicator === "badge") { totalInner = `<span class="run-badge">${esc(this._t("on_short"))}</span>${totalTxt}`; totalCls += " running"; }
         const totalTip = running ? `${this._t("running")}${dcTip ? ` · ${dcTip}` : ""}` : dcTip;
-        const totalHtml = showTotal
+        const totalHtml = showTotal && hasDuty
           ? `<div class="${totalCls}" data-r="${row}" data-e="${i}" title="${esc(totalTip)}">${totalInner}</div>` : "";
 
         const pVal = dc ? Math.min(100, dc.pct).toFixed(1) : "0";
-        const dutyHtml = showDuty
+        const dutyHtml = showDuty && hasDuty
           ? `<div class="duty" data-r="${row}" data-e="${i}" data-p="${pVal}" title="${esc(dcTip)}">${esc(dcTxt)}</div>` : "";
-        const trackTip = range && elapsed > 0 ? ` title="${esc(`${e.name} · ${breakdown(ms)}`)}"` : "";
+        const trackTip = multiR && elapsed > 0 ? ` title="${esc(`${e.name} · ${breakdown(e.ec, ms)}`)}"` : "";
         return `<div class="track" data-r="${row}" data-e="${i}"${trackTip}>${gridHtml}${blocksHtml}${futureHtml}${nowHtml}</div>${totalHtml}${dutyHtml}`;
       }).join("");
 
@@ -978,25 +1019,31 @@ class StatusTimelineCard extends HTMLElement {
     if (!this._history && !this._error) status = `<div class="status">${esc(this._t("loading"))}</div>`;
     if (this._error) status = `<div class="status err">${esc(this._t("error"))}: ${esc(this._error)}</div>`;
 
-    const legendHtml = range && c.show_legend ? `<div class="legend">${[...c._states.map((_, k) => k), c._states.length].map((k) => {
-        const st = c._states[k];
-        const rule = st ? [st.range ? rangeText(st.range) : "", st.match.length ? st.match.join(", ") : ""].filter(Boolean).join(" | ") : "";
-        return `<span class="lg" data-s="${k}" title="${esc(rule)}"><span class="dot"></span>${esc(st ? st.name : this._outsideName())}</span>`;
-      }).join("")}</div>` : "";
-    const rangeSummary = (e) => {
-      const items = rangeKeys.filter((k) => k !== "unav" && e.totalMs[k] > 0).map((k) => {
-        const idx = this._stateIdx(k);
-        return `<span class="sitem" data-s="${idx}" title="${esc(`${this._t("avg")}: ${formatDuration(e.totalMs[k] / e.days, c.total_format)}`)}"><span class="dot"></span>${esc(this._clsText(k))} <b>${esc(formatDuration(e.totalMs[k], c.total_format))}</b></span>`;
+    // Legend: one line per Multiple-ranges entity (entity name shown when the card has several entities)
+    const legendHtml = c.show_legend && c._anyMulti ? `<div class="legends">${ents.map((e, i) => {
+      if (!e.ec._states) return "";
+      const items = e.ec._states.map((s, k) =>
+        `<span class="lg" data-s="${i}:${k}" title="${esc(s.rows.join(" | "))}"><span class="dot"></span>${esc(s.name)}</span>`).join("");
+      return `<div class="legend" data-e="${i}">${multi ? `<span class="lgn">${esc(e.name)}:</span>` : ""}${items}</div>`;
+    }).join("")}</div>` : "";
+
+    const dutyTxt = (e) => (e.totalBase > 0 ? esc(formatPct((e.totalOn / e.totalBase) * 100, c.duty_cycle_decimals)) : "–");
+    const rangeSummary = (e, i) => {
+      const items = this._rangeKeys(e.ec).filter((k) => k !== "unav" && e.totalMs[k] > 0).map((k) => {
+        const idx = this._stateIdx(e.ec, k);
+        return `<span class="sitem" data-s="${i}:${idx}" title="${esc(`${this._t("avg")}: ${formatDuration(e.totalMs[k] / e.days, c.total_format)}`)}"><span class="dot"></span>${esc(this._clsText(e.ec, k))} <b>${esc(formatDuration(e.totalMs[k], c.total_format))}</b></span>`;
       }).join("");
-      return `<div class="srow rng">${esc(this._t("total"))} (${e.days} ${esc(this._t("days"))}):${items}</div>`;
+      const duty = e.ec._dutyKeys.length
+        ? ` · <span class="sitem" title="${esc(this._t("duty"))} ${esc(basisTxt)}">${esc(this._t("duty"))}: <b>${dutyTxt(e)}</b></span>` : "";
+      return `<div class="srow rng" data-e="${i}">${multi ? `<span class="nm">${esc(e.name)}</span>` : ""}${esc(this._t("total"))} (${e.days} ${esc(this._t("days"))}):${items}${duty}</div>`;
     };
-    const summaryHtml = c.show_summary && this._history && range ? `<div class="summary">${
-      ents.map((e) => (e.days > 0 ? rangeSummary(e) : "")).join("")}</div>`
-      : c.show_summary && this._history ? `<div class="summary">${ents.map((e, i) => e.days > 0 ? `
+    const onOffSummary = (e, i) => `
         <div class="srow" data-e="${i}"><span class="dot"></span>${multi ? `<span class="nm">${esc(e.name)}</span>` : ""}
         ${esc(this._t("total"))} (${e.days} ${esc(this._t("days"))}): <b>${esc(formatDuration(e.totalOn, c.total_format))}</b>
         · ${esc(this._t("avg"))}: <b>${esc(formatDuration(e.totalOn / e.days, c.total_format))}</b>
-        · <span title="${esc(this._t("duty"))} ${esc(basisTxt)}">${e.totalBase > 0 ? esc(formatPct((e.totalOn / e.totalBase) * 100, c.duty_cycle_decimals)) : "–"}</span></div>` : "").join("")}</div>` : "";
+        · <span title="${esc(this._t("duty"))} ${esc(basisTxt)}">${dutyTxt(e)}</span></div>`;
+    const summaryHtml = c.show_summary && this._history ? `<div class="summary">${ents.map((e, i) =>
+      (e.days > 0 ? (e.ec._bands ? rangeSummary(e, i) : onOffSummary(e, i)) : "")).join("")}</div>` : "";
 
     // Only numbers are interpolated into the stylesheet; colors are set via setProperty().
     const dutyW = 38 + 7 * Number(c.duty_cycle_decimals);
@@ -1022,8 +1069,11 @@ class StatusTimelineCard extends HTMLElement {
         .chip .badge .dur { font-variant-numeric: tabular-nums; opacity:.9; }
         .chip .badge .dur::before { content:"·"; margin:0 4px; }
         .chip.on .badge, .chip .badge.st { background: var(--c); color: #fff; }
-        .legend { display:flex; flex-wrap:wrap; gap:4px 12px; margin:-2px 0 10px; font-size:12px; color: var(--secondary-text-color); }
+        .legends { margin:-2px 0 10px; }
+        .legend { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:12px; color: var(--secondary-text-color); }
+        .legend + .legend { margin-top:3px; }
         .legend .lg { display:inline-flex; align-items:center; gap:5px; white-space:nowrap; }
+        .legend .lgn { color: var(--primary-text-color); font-weight:500; }
         .srow .sitem { display:inline-flex; align-items:center; gap:4px; margin-left:10px; white-space:nowrap; }
         .chip.unav .badge { font-style: italic; }
         .chip.missing { color: var(--error-color); padding:3px 10px; }
@@ -1093,223 +1143,301 @@ class StatusTimelineCard extends HTMLElement {
 /* Visual editor                                                       */
 /* ------------------------------------------------------------------ */
 
-const E_FIELDS = ["entity", "name", "color", "icon", "on_states", "off_states", "on_above", "invert",
-  "show_value", "show_on_duration", "show_off_duration"];
+const E_FIELDS = ["entity", "name", "color", "icon", "show_value", "show_on_duration", "show_off_duration", "min_duration"];
+const R_FIELDS = ["min", "min_op", "max", "max_op", "status", "color"];
+const _has = (v) => v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && !v.length);
+const OP_OPTIONS = [{ value: "<", label: "<" }, { value: "<=", label: "≤" }];
 
-const S_FIELDS = ["name", "color", "lower_op", "lower", "upper_op", "upper", "match"];
-/** YAML state -> editor slot fields. */
-function stateToForm(s) {
-  const o = {};
-  if (!s || typeof s !== "object") return o;
-  if (s.name !== undefined) o.name = s.name;
-  if (s.color !== undefined) o.color = s.color;
-  if (s.gte !== undefined && s.gte !== null && s.gte !== "") { o.lower_op = "gte"; o.lower = Number(s.gte); }
-  else if (s.gt !== undefined && s.gt !== null && s.gt !== "") { o.lower_op = "gt"; o.lower = Number(s.gt); }
-  if (s.lte !== undefined && s.lte !== null && s.lte !== "") { o.upper_op = "lte"; o.upper = Number(s.lte); }
-  else if (s.lt !== undefined && s.lt !== null && s.lt !== "") { o.upper_op = "lt"; o.upper = Number(s.lt); }
-  if (s.match !== undefined) o.match = Array.isArray(s.match) ? s.match : toList(s.match, []);
-  return o;
+function _entList(cfg) {
+  const raw = Array.isArray(cfg.entities) ? cfg.entities : cfg.entity ? [cfg.entity] : [];
+  return raw.slice(0, MAX_ENTITIES).map((e) => (typeof e === "string" ? { entity: e } : { ...(e || {}) }));
 }
-/** Editor slot fields -> YAML state, or null when the slot is empty. */
-function formToState(f) {
-  const s = {};
-  const has = (v) => v !== undefined && v !== null && v !== "";
-  if (has(f.name)) s.name = f.name;
-  if (has(f.color)) s.color = f.color;
-  if (has(f.lower) && (f.lower_op === "gt" || f.lower_op === "gte")) s[f.lower_op] = Number(f.lower);
-  if (has(f.upper) && (f.upper_op === "lt" || f.upper_op === "lte")) s[f.upper_op] = Number(f.upper);
-  if (Array.isArray(f.match) && f.match.length) s.match = f.match;
-  return Object.keys(s).length ? s : null;
+/** Display mode as the card resolves it (explicit, card default, or legacy on_above -> single_range). */
+function inferMode(e, cfg) {
+  const m = e.display_mode ?? cfg.display_mode;
+  if (DISPLAY_MODES.includes(m)) return m;
+  return _has(e.threshold) || _has(e.on_above ?? cfg.on_above) ? "single_range" : "on_off";
 }
+/** Unique statuses (first spelling wins), in row order: below, ranges, above. */
+function multiStatuses(e) {
+  const out = [];
+  const add = (r, fb) => {
+    const n = String((r && r.status) ?? "").trim() || fb;
+    if (!out.some((x) => x.toLowerCase() === n.toLowerCase())) out.push(n);
+  };
+  const ranges = Array.isArray(e.ranges) ? e.ranges.slice(0, MAX_RANGES) : [];
+  add(e.below, "Below range");
+  ranges.forEach((r, k) => add(r, `Range ${k + 1}`));
+  add(e.above, "Above range");
+  return out;
+}
+
 function toFormData(cfg) {
   const d = { ...cfg };
-  const states = Array.isArray(cfg.states) ? cfg.states : [];
-  delete d.states;
-  for (let k = 0; k < MAX_EDITOR_STATES; k++) {
-    const f = stateToForm(states[k]);
-    for (const n of S_FIELDS) if (f[n] !== undefined) d[`s${k + 1}_${n}`] = f[n];
-  }
-  const raw = Array.isArray(cfg.entities) ? cfg.entities : cfg.entity ? [cfg.entity] : [];
-  const ents = raw.slice(0, MAX_ENTITIES).map((e) => (typeof e === "string" ? { entity: e } : { ...(e || {}) }));
+  const ents = _entList(cfg);
   delete d.entities; delete d.entity;
   for (let i = 0; i < MAX_ENTITIES; i++) {
     const e = ents[i] || {};
-    for (const f of E_FIELDS) if (e[f] !== undefined) d[`e${i + 1}_${f}`] = e[f];
+    const p = `e${i + 1}_`;
+    const set = (k, v) => { if (v !== undefined && v !== null) d[p + k] = v; };
+    for (const f of E_FIELDS) set(f, e[f]);
+    if (!e.entity) continue;
+    const mode = inferMode(e, cfg);
+    set("display_mode", mode);
+    set("on_states", e.on_states); set("off_states", e.off_states); set("invert", e.invert);
+    if (mode === "single_range") {
+      const t = _has(e.threshold) ? e.threshold : e.on_above ?? cfg.on_above;
+      if (_has(t)) set("threshold", Number(t));
+      set("threshold_op", e.threshold_op ?? ">");
+      set("on_when", _has(e.on_when) ? String(e.on_when).toLowerCase() : (e.invert ?? cfg.invert) ? "below" : "above");
+    }
+    const ranges = Array.isArray(e.ranges) ? e.ranges.slice(0, MAX_RANGES) : [];
+    set("range_count", String(Math.max(1, ranges.length)));
+    ranges.forEach((r, k) => { if (r && typeof r === "object") for (const f of R_FIELDS) set(`r${k + 1}_${f}`, r[f]); });
+    set("r1_min_op", ranges[0]?.min_op ?? "<=");
+    for (let k = 1; k <= MAX_RANGES; k++) if (d[`${p}r${k}_max_op`] === undefined) d[`${p}r${k}_max_op`] = "<";
+    if (e.below && typeof e.below === "object") { set("below_status", e.below.status); set("below_color", e.below.color); }
+    if (e.above && typeof e.above === "object") { set("above_status", e.above.status); set("above_color", e.above.color); }
+    set("duty_states", e.duty_states);
   }
   return d;
 }
 
-function fromFormData(d, prev) {
+function fromFormData(d) {
   const cfg = {};
-  const ents = [];
   for (const [k, v] of Object.entries(d)) {
-    if (/^[es]\d_/.test(k) || k === "states" || v === undefined || v === "") continue;
+    if (/^e\d_/.test(k) || v === undefined || v === "") continue;
     if (k in DEFAULTS && JSON.stringify(v) === JSON.stringify(DEFAULTS[k])) continue; // keep YAML clean
     cfg[k] = v;
   }
+  const ents = [];
   for (let i = 1; i <= MAX_ENTITIES; i++) {
+    const p = `e${i}_`;
+    const g = (k) => d[p + k];
     const e = {};
-    for (const f of E_FIELDS) {
-      const v = d[`e${i}_${f}`];
-      if (v !== undefined && v !== "" && v !== null && !(Array.isArray(v) && !v.length)) e[f] = v;
-    }
+    for (const f of E_FIELDS) if (_has(g(f))) e[f] = g(f);
     if (e.show_value === true) delete e.show_value; // default, keep YAML clean
-    if (e.entity) ents.push(e);
+    if (!e.entity) continue;
+    const mode = DISPLAY_MODES.includes(g("display_mode")) ? g("display_mode") : "on_off";
+    // display_mode is written unless it is on_off and nothing would make the card infer another mode
+    if (mode !== "on_off" || _has(cfg.display_mode) || _has(cfg.on_above)) e.display_mode = mode;
+    if (mode === "on_off") {
+      if (_has(g("on_states"))) e.on_states = g("on_states");
+      if (_has(g("off_states"))) e.off_states = g("off_states");
+      if (g("invert") === true) e.invert = true;
+    } else if (mode === "single_range") {
+      if (_has(g("threshold"))) e.threshold = Number(g("threshold"));
+      if (g("threshold_op") === ">=") e.threshold_op = ">=";
+      if (g("on_when") === "below") e.on_when = "below";
+    } else {
+      const n = Math.min(MAX_RANGES, Math.max(1, parseInt(g("range_count"), 10) || 1));
+      const st = (s, c) => { const o = {}; if (_has(s)) o.status = s; if (_has(c)) o.color = c; return Object.keys(o).length ? o : null; };
+      const below = st(g("below_status"), g("below_color"));
+      if (below) e.below = below;
+      e.ranges = [];
+      for (let k = 1; k <= n; k++) {
+        const r = {};
+        const q = (f) => g(`r${k}_${f}`);
+        if (k === 1) {
+          if (_has(q("min"))) r.min = Number(q("min"));
+          if (q("min_op") === "<") r.min_op = "<";
+        }
+        if (_has(q("max"))) r.max = Number(q("max"));
+        if (q("max_op") === "<=") r.max_op = "<=";
+        if (_has(q("status"))) r.status = q("status");
+        if (_has(q("color"))) r.color = q("color");
+        e.ranges.push(r);
+      }
+      const above = st(g("above_status"), g("above_color"));
+      if (above) e.above = above;
+      // keep only duty statuses that still exist
+      const known = multiStatuses(e).map((x) => x.toLowerCase());
+      const duty = (Array.isArray(g("duty_states")) ? g("duty_states") : []).filter((x) => known.includes(String(x).toLowerCase()));
+      if (duty.length) e.duty_states = duty;
+    }
+    ents.push(e);
   }
   const out = { type: cfg.type, entities: ents };
   for (const [k, v] of Object.entries(cfg)) if (k !== "type") out[k] = v;
-  // Range states: editor slots 1..4, plus any extra states defined in YAML (kept as they are)
-  const states = [];
-  for (let k = 1; k <= MAX_EDITOR_STATES; k++) {
-    const f = {};
-    for (const n of S_FIELDS) f[n] = d[`s${k}_${n}`];
-    const s = formToState(f);
-    if (s) states.push(s);
-  }
-  const extra = Array.isArray(prev?.states) ? prev.states.slice(MAX_EDITOR_STATES) : [];
-  states.push(...extra);
-  if (states.length) out.states = states;
   return out;
 }
 
-function entitySection(i) {
+const _fmtN = (v) => (_has(v) && Number.isFinite(Number(v)) ? String(Number(v)) : "?");
+const _flip = (o) => (o === "<=" ? "<" : "≤");   // complement: value at the limit belongs to the other side
+
+/** Entity section; its fields depend on the entity's display mode. `labels` receives dynamic labels. */
+function entitySection(i, e, cfg, labels) {
   const p = `e${i}_`;
-  return {
-    type: "expandable", name: "", flatten: true, expanded: i === 1,
-    title: `Entity ${i}${i > 1 ? " (optional)" : ""}`,
-    schema: [
-      { name: `${p}entity`, required: i === 1, selector: { entity: {} } },
-      { type: "grid", name: "", flatten: true, schema: [
-        { name: `${p}name`, selector: { text: {} } },
-        { name: `${p}icon`, selector: { icon: {} } },
-      ] },
-      { name: `${p}color`, selector: { text: {} } },
+  e = e || {};
+  const mode = e.entity ? inferMode(e, cfg) : "on_off";
+  const schema = [
+    { name: `${p}entity`, required: i === 1, selector: { entity: {} } },
+    { type: "grid", name: "", flatten: true, schema: [
+      { name: `${p}name`, selector: { text: {} } },
+      { name: `${p}icon`, selector: { icon: {} } },
+    ] },
+    { type: "grid", name: "", flatten: true, schema: [
+      { name: `${p}display_mode`, selector: { select: { mode: "dropdown", options: [
+        { value: "on_off", label: "ON / OFF" },
+        { value: "single_range", label: "Single range" },
+        { value: "multi_range", label: "Multiple ranges" }] } } },
+      { name: `${p}min_duration`, selector: { number: { min: 0, max: 86400, step: 1, mode: "box", unit_of_measurement: "s" } } },
+    ] },
+  ];
+  if (mode === "on_off") {
+    schema.push(
       { name: `${p}on_states`, selector: { select: { multiple: true, custom_value: true, options: DEFAULT_ON_STATES } } },
       { name: `${p}off_states`, selector: { select: { multiple: true, custom_value: true, options: ["unavailable", "unknown"] } } },
       { type: "grid", name: "", flatten: true, schema: [
-        { name: `${p}on_above`, selector: { number: { mode: "box", step: "any" } } },
+        { name: `${p}color`, selector: { text: {} } },
         { name: `${p}invert`, selector: { boolean: {} } },
+      ] });
+    labels[`${p}color`] = "ON color (CSS, e.g. #2196f3)";
+  } else if (mode === "single_range") {
+    schema.push(
+      { type: "grid", name: "", flatten: true, schema: [
+        { name: `${p}threshold_op`, selector: { select: { mode: "dropdown", options: [
+          { value: ">", label: "Value > threshold" }, { value: ">=", label: "Value ≥ threshold" }] } } },
+        { name: `${p}threshold`, selector: { number: { mode: "box", step: "any" } } },
+        { name: `${p}on_when`, selector: { select: { mode: "dropdown", options: [
+          { value: "above", label: "Above ⇒ ON (below ⇒ OFF)" }, { value: "below", label: "Below ⇒ ON (above ⇒ OFF)" }] } } },
       ] },
-    ],
+      { name: `${p}color`, selector: { text: {} } });
+    labels[`${p}color`] = "ON color (CSS, e.g. #2196f3)";
+  } else {
+    const ranges = Array.isArray(e.ranges) ? e.ranges.slice(0, MAX_RANGES) : [];
+    const n = Math.max(1, ranges.length);
+    schema.push({ name: `${p}range_count`, selector: { select: { mode: "dropdown", options:
+      Array.from({ length: MAX_RANGES }, (_, k) => ({ value: String(k + 1), label: `${k + 1} range${k ? "s" : ""}` })) } } });
+    const r1 = ranges[0] || {};
+    labels[`${p}below_status`] = `Below: x ${_flip(r1.min_op ?? "<=")} ${_fmtN(r1.min)} ⇒ status`;
+    schema.push({ type: "grid", name: "", flatten: true, schema: [
+      { name: `${p}below_status`, selector: { text: {} } },
+      { name: `${p}below_color`, selector: { ui_color: {} } },
+    ] });
+    let prevMax = r1.min, prevOp = r1.min_op ?? "<=";
+    for (let k = 1; k <= n; k++) {
+      const r = ranges[k - 1] || {};
+      const q = `${p}r${k}_`;
+      const row = [];
+      if (k === 1) {
+        row.push({ name: `${q}min`, selector: { number: { mode: "box", step: "any" } } },
+          { name: `${q}min_op`, selector: { select: { mode: "dropdown", options: OP_OPTIONS } } });
+        labels[`${q}min`] = "Range 1 min"; labels[`${q}min_op`] = "min … x";
+      }
+      row.push({ name: `${q}max_op`, selector: { select: { mode: "dropdown", options: OP_OPTIONS } } },
+        { name: `${q}max`, selector: { number: { mode: "box", step: "any" } } },
+        { name: `${q}status`, selector: { text: {} } },
+        { name: `${q}color`, selector: { ui_color: {} } });
+      labels[`${q}max_op`] = k === 1 ? "x … max" : `Range ${k}: ${_fmtN(prevMax)} ${prevOp} x … max`;
+      labels[`${q}max`] = `Range ${k} max`;
+      labels[`${q}status`] = `Range ${k} ⇒ status`;
+      labels[`${q}color`] = `Range ${k} color`;
+      schema.push({ type: "grid", name: "", flatten: true, schema: row });
+      prevMax = r.max; prevOp = (r.max_op ?? "<") === "<=" ? "<" : "≤";
+    }
+    labels[`${p}above_status`] = `Above: x ${prevOp === "<" ? ">" : "≥"} ${_fmtN(prevMax)} ⇒ status`;
+    schema.push({ type: "grid", name: "", flatten: true, schema: [
+      { name: `${p}above_status`, selector: { text: {} } },
+      { name: `${p}above_color`, selector: { ui_color: {} } },
+    ] });
+    schema.push({ name: `${p}duty_states`, selector: { select: { multiple: true, options: multiStatuses(e) } } });
+    labels[`${p}below_color`] = "Color"; labels[`${p}above_color`] = "Color";
+  }
+  return {
+    type: "expandable", name: "", flatten: true, expanded: i === 1,
+    title: `Entity ${i}${i > 1 ? " (optional)" : ""}`, schema,
   };
 }
 
-function stateSection(k) {
-  const p = `s${k}_`;
-  return {
-    type: "expandable", name: "", flatten: true, expanded: false,
-    title: `Range state ${k}${k > 1 ? " (optional)" : ""}`,
-    schema: [
-      { type: "grid", name: "", flatten: true, schema: [
-        { name: `${p}name`, selector: { text: {} } },
-        { name: `${p}color`, selector: { text: {} } },
-      ] },
-      { type: "grid", name: "", flatten: true, schema: [
-        { name: `${p}lower_op`, selector: { select: { mode: "dropdown", options: [
-          { value: "none", label: "No lower limit" }, { value: "gt", label: "> (above)" }, { value: "gte", label: "≥ (from)" }] } } },
-        { name: `${p}lower`, selector: { number: { mode: "box", step: "any" } } },
-        { name: `${p}upper_op`, selector: { select: { mode: "dropdown", options: [
-          { value: "none", label: "No upper limit" }, { value: "lt", label: "< (below)" }, { value: "lte", label: "≤ (up to)" }] } } },
-        { name: `${p}upper`, selector: { number: { mode: "box", step: "any" } } },
-      ] },
-      { name: `${p}match`, selector: { select: { multiple: true, custom_value: true, options: [] } } },
-    ],
-  };
+/** Full editor schema, rebuilt whenever the config changes (fields follow each entity's mode). */
+function buildSchema(cfg, labels = {}) {
+  const ents = _entList(cfg || {});
+  return [
+    { name: "title", selector: { text: {} } },
+    entitySection(1, ents[0], cfg, labels), entitySection(2, ents[1], cfg, labels), entitySection(3, ents[2], cfg, labels),
+    { type: "grid", name: "", flatten: true, schema: [
+      { name: "day_start", selector: { time: {} } },
+      { name: "day_end", selector: { time: {} } },
+      { name: "partial_day", selector: { boolean: {} } },
+      { name: "days", selector: { number: { min: 1, max: MAX_DAYS, step: 1, mode: "slider" } } },
+      { name: "include_today", selector: { boolean: {} } },
+    ] },
+    { type: "grid", name: "", flatten: true, schema: [
+      { name: "show_total", selector: { boolean: {} } },
+      { name: "total_format", selector: { select: { mode: "dropdown", options: [
+        { value: "hm", label: "5h 07m" }, { value: "decimal", label: "5.12 h" }] } } },
+      { name: "running_indicator", selector: { select: { mode: "dropdown", options: [
+        { value: "box", label: "Colored box around the total" },
+        { value: "badge", label: "Small 'ON' badge left of the total" },
+        { value: "none", label: "None" }] } } },
+    ] },
+    { type: "grid", name: "", flatten: true, schema: [
+      { name: "show_duty_cycle", selector: { boolean: {} } },
+      { name: "duty_cycle_basis", selector: { select: { mode: "dropdown", options: [
+        { value: "elapsed", label: "Elapsed time (current day so far)" },
+        { value: "window", label: "Full day window" },
+        { value: "available", label: "Available time (excl. unavailable)" }] } } },
+      { name: "duty_cycle_decimals", selector: { number: { min: 0, max: 2, step: 1, mode: "box" } } },
+    ] },
+    { type: "grid", name: "", flatten: true, schema: [
+      { name: "show_state", selector: { boolean: {} } },
+      { name: "state_display", selector: { select: { mode: "dropdown", options: [
+        { value: "mapped", label: "Mapped (raw unless remapped)" },
+        { value: "mapped_only", label: "Always On / Off" },
+        { value: "raw", label: "Raw HA state" }] } } },
+      { name: "show_on_duration", selector: { boolean: {} } },
+      { name: "show_off_duration", selector: { boolean: {} } },
+      { name: "show_value", selector: { boolean: {} } },
+      { name: "show_block_values", selector: { boolean: {} } },
+      { name: "show_summary", selector: { boolean: {} } },
+      { name: "show_legend", selector: { boolean: {} } },
+      { name: "show_hours", selector: { boolean: {} } },
+      { name: "show_now", selector: { boolean: {} } },
+      { name: "show_unavailable", selector: { boolean: {} } },
+    ] },
+    { name: "order", selector: { select: { mode: "dropdown", options: [
+      { value: "newest_first", label: "Newest first" }, { value: "oldest_first", label: "Oldest first" }] } } },
+    { type: "expandable", name: "", flatten: true, title: "Defaults for all entities", schema: [
+      { name: "on_states", selector: { select: { multiple: true, custom_value: true, options: DEFAULT_ON_STATES } } },
+      { name: "off_states", selector: { select: { multiple: true, custom_value: true, options: ["unavailable", "unknown"] } } },
+      { name: "invert", selector: { boolean: {} } },
+      { name: "min_duration", selector: { number: { min: 0, max: 86400, step: 1, mode: "box", unit_of_measurement: "s" } } },
+    ] },
+    { type: "expandable", name: "", flatten: true, title: "Appearance & advanced", schema: [
+      { name: "off_color", selector: { text: {} } },
+      { name: "unavailable_color", selector: { text: {} } },
+      { name: "row_height", selector: { number: { min: 0, max: 48, step: 1, mode: "box" } } },
+      { name: "hour_step", selector: { number: { min: 0, max: 12, step: 1, mode: "box" } } },
+      { name: "refresh_interval", selector: { number: { min: 30, max: 3600, step: 30, mode: "box" } } },
+      { name: "time_zone", selector: { select: { mode: "dropdown", options: [
+        { value: "auto", label: "Follow user profile" }, { value: "server", label: "Server time zone" },
+        { value: "local", label: "Browser time zone" }] } } },
+    ] },
+  ];
 }
-const EDITOR_SCHEMA = [
-  { name: "title", selector: { text: {} } },
-  { name: "display_mode", selector: { select: { mode: "dropdown", options: [
-    { value: "on_off", label: "On / Off (up to 3 entities, duty cycle)" },
-    { value: "range", label: "Range (1 entity, named states)" }] } } },
-  entitySection(1), entitySection(2), entitySection(3),
-  ...Array.from({ length: MAX_EDITOR_STATES }, (_, k) => stateSection(k + 1)),
-  { type: "grid", name: "", flatten: true, schema: [
-    { name: "min_duration", selector: { number: { min: 0, max: 86400, step: 1, mode: "box", unit_of_measurement: "s" } } },
-    { name: "show_legend", selector: { boolean: {} } },
-    { name: "outside_name", selector: { text: {} } },
-    { name: "outside_color", selector: { text: {} } },
-  ] },
-  { type: "grid", name: "", flatten: true, schema: [
-    { name: "day_start", selector: { time: {} } },
-    { name: "day_end", selector: { time: {} } },
-    { name: "partial_day", selector: { boolean: {} } },
-    { name: "days", selector: { number: { min: 1, max: MAX_DAYS, step: 1, mode: "slider" } } },
-    { name: "include_today", selector: { boolean: {} } },
-  ] },
-  { type: "grid", name: "", flatten: true, schema: [
-    { name: "show_total", selector: { boolean: {} } },
-    { name: "total_format", selector: { select: { mode: "dropdown", options: [
-      { value: "hm", label: "5h 07m" }, { value: "decimal", label: "5.12 h" }] } } },
-    { name: "running_indicator", selector: { select: { mode: "dropdown", options: [
-      { value: "box", label: "Colored box around the total" },
-      { value: "badge", label: "Small 'ON' badge left of the total" },
-      { value: "none", label: "None" }] } } },
-  ] },
-  { type: "grid", name: "", flatten: true, schema: [
-    { name: "show_duty_cycle", selector: { boolean: {} } },
-    { name: "duty_cycle_basis", selector: { select: { mode: "dropdown", options: [
-      { value: "elapsed", label: "Elapsed time (current day so far)" },
-      { value: "window", label: "Full day window" },
-      { value: "available", label: "Available time (excl. unavailable)" }] } } },
-    { name: "duty_cycle_decimals", selector: { number: { min: 0, max: 2, step: 1, mode: "box" } } },
-  ] },
-  { type: "grid", name: "", flatten: true, schema: [
-    { name: "show_state", selector: { boolean: {} } },
-    { name: "state_display", selector: { select: { mode: "dropdown", options: [
-      { value: "mapped", label: "Mapped (raw unless remapped)" },
-      { value: "mapped_only", label: "Always On / Off" },
-      { value: "raw", label: "Raw HA state" }] } } },
-    { name: "show_on_duration", selector: { boolean: {} } },
-    { name: "show_off_duration", selector: { boolean: {} } },
-    { name: "show_value", selector: { boolean: {} } },
-    { name: "show_block_values", selector: { boolean: {} } },
-    { name: "show_summary", selector: { boolean: {} } },
-    { name: "show_hours", selector: { boolean: {} } },
-    { name: "show_now", selector: { boolean: {} } },
-    { name: "show_unavailable", selector: { boolean: {} } },
-  ] },
-  { name: "order", selector: { select: { mode: "dropdown", options: [
-    { value: "newest_first", label: "Newest first" }, { value: "oldest_first", label: "Oldest first" }] } } },
-  { type: "expandable", name: "", flatten: true, title: "Defaults for all entities", schema: [
-    { name: "on_states", selector: { select: { multiple: true, custom_value: true, options: DEFAULT_ON_STATES } } },
-    { name: "off_states", selector: { select: { multiple: true, custom_value: true, options: ["unavailable", "unknown"] } } },
-    { name: "on_above", selector: { number: { mode: "box", step: "any" } } },
-    { name: "invert", selector: { boolean: {} } },
-  ] },
-  { type: "expandable", name: "", flatten: true, title: "Appearance & advanced", schema: [
-    { name: "off_color", selector: { text: {} } },
-    { name: "unavailable_color", selector: { text: {} } },
-    { name: "row_height", selector: { number: { min: 0, max: 48, step: 1, mode: "box" } } },
-    { name: "hour_step", selector: { number: { min: 0, max: 12, step: 1, mode: "box" } } },
-    { name: "refresh_interval", selector: { number: { min: 30, max: 3600, step: 30, mode: "box" } } },
-    { name: "time_zone", selector: { select: { mode: "dropdown", options: [
-      { value: "auto", label: "Follow user profile" }, { value: "server", label: "Server time zone" },
-      { value: "local", label: "Browser time zone" }] } } },
-  ] },
-];
 
 const LABELS = {
   title: "Title", day_start: "Day start", day_end: "Day end (≤ start = next day)",
   partial_day: "Partial day (end later than start, same day)", days: "Days (1–10)",
   include_today: "Include current day", order: "Order", show_state: "Show current state",
-  state_display: "Current state text", show_value: "Show value for numeric (threshold) entities",
-  show_on_duration: "Show how long it has been ON", show_off_duration: "Show how long it has been OFF",
+  state_display: "Current state text", show_value: "Show value for numeric entities",
+  show_on_duration: "Show how long it has been ON / in its status", show_off_duration: "Show how long it has been OFF",
   show_total: "Total on-time (right)", total_format: "Total format",
   running_indicator: "Running indicator (current day, entity ON)",
   show_duty_cycle: "Duty cycle % (right of total)", duty_cycle_basis: "Duty cycle basis",
   duty_cycle_decimals: "Duty cycle decimals (0–2)",
   show_block_values: "Duration inside bars (if it fits)",
-  show_summary: "Summary footer", show_hours: "Hour axis", show_now: "'Now' marker",
-  show_unavailable: "Hatch unavailable",
-  on_states: "States = ON", off_states: "States mapped to OFF", on_above: "Numeric: ON above",
+  show_summary: "Summary footer", show_legend: "Legend (multiple ranges)", show_hours: "Hour axis",
+  show_now: "'Now' marker", show_unavailable: "Hatch unavailable",
+  on_states: "States = ON", off_states: "States mapped to OFF",
   invert: "Invert (count OFF)", off_color: "OFF bar color", unavailable_color: "Unavailable color",
   row_height: "Bar height px (0 = auto)", hour_step: "Hour step (0 = auto)",
   refresh_interval: "History refresh (s)", time_zone: "Time zone",
   entity: "Entity", name: "Name", icon: "Icon", color: "Color (CSS, e.g. #2196f3)",
   display_mode: "Display mode", min_duration: "Min. duration (s, shorter changes are merged)",
-  show_legend: "Legend (range mode)", outside_name: "'Outside range' name", outside_color: "'Outside range' color",
-  lower_op: "Lower limit", lower: "Lower value", upper_op: "Upper limit", upper: "Upper value",
-  match: "Text states (match)",
+  threshold_op: "Condition", threshold: "Threshold", on_when: "Status",
+  range_count: "Number of ranges", duty_states: "Duty cycle: statuses counted as ON (empty = no duty cycle)",
 };
 
 class StatusTimelineCardEditor extends HTMLElement {
@@ -1323,51 +1451,59 @@ class StatusTimelineCardEditor extends HTMLElement {
       this._warn.setAttribute("alert-type", "error");
       this._warn.style.cssText = "display:none;margin-bottom:8px";
       this.appendChild(this._warn);
+      this._note = document.createElement("ha-alert");
+      this._note.setAttribute("alert-type", "info");
+      this._note.style.cssText = "display:none;margin-bottom:8px";
+      this.appendChild(this._note);
       this._form = document.createElement("ha-form");
-      this._form.computeLabel = (s) => LABELS[s.name.replace(/^[es]\d_/, "")] ?? s.name;
+      this._form.computeLabel = (s) => this._labels?.[s.name] ?? LABELS[s.name.replace(/^e\d_/, "")] ?? s.name;
       this._form.addEventListener("value-changed", (ev) => {
         ev.stopPropagation();
-        const cfg = fromFormData(ev.detail.value, this._config);
+        const cfg = fromFormData(ev.detail.value);
         this._config = cfg;
-        this._validate();
+        this._refresh();
         this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: cfg }, bubbles: true, composed: true }));
       });
       this.appendChild(this._form);
     }
     this._form.hass = this._hass;
-    this._form.schema = EDITOR_SCHEMA;
+    this._refresh();
+  }
+
+  /** Rebuilds the schema (fields depend on each entity's mode and ranges) and the form data. */
+  _refresh() {
+    this._labels = {};
+    this._form.schema = buildSchema(this._config, this._labels);
     this._form.data = { ...DEFAULTS, ...toFormData(this._config) };
     this._validate();
   }
 
   _validate() {
     if (!this._warn) return;
-    const msgs = [];
+    const msgs = [], notes = [];
     try {
       validateWindow(this._config.day_start ?? DEFAULTS.day_start, this._config.day_end ?? DEFAULTS.day_end, this._config.partial_day);
     } catch (e) {
       msgs.push(e.message);
     }
-    if ((this._config.display_mode ?? DEFAULTS.display_mode) === "range") {
-      const n = (Array.isArray(this._config.entities) ? this._config.entities.filter((e) => e && (e.entity || typeof e === "string")) : []).length;
-      if (n > 1) msgs.push("Range mode supports a single entity: clear Entity 2 and 3.");
-      try {
-        const st = normalizeStates(this._config.states);
-        if (!st.length) msgs.push("Range mode: define at least one range state.");
-        validateStates(st);
-      } catch (e) { msgs.push(e.message); }
-    }
+    const c = { ...DEFAULTS, ...this._config };
+    normalizeEntities(c).forEach((e, i) => {
+      try { prepareEntityMode(e, i, c); notes.push(...e._notes); } catch (err) { msgs.push(err.message); }
+    });
     const bad = invalidColors(this._config);
     if (bad.length) msgs.push(`Invalid color (ignored, default used): ${bad.join(", ")}. Use e.g. #2196f3, red, rgb(33,150,243) or var(--accent-color).`);
     this._warn.textContent = msgs.join(" ");   // textContent: never parsed as HTML
     this._warn.style.display = msgs.length ? "block" : "none";
+    this._note.textContent = notes.join(" ");
+    this._note.style.display = notes.length ? "block" : "none";
   }
 }
 
 StatusTimelineCard._helpers = {
   parseTime, validateWindow, computeRows, classify, isRemapped, isNumericRule, buildIntervals, clipToWindow,
   currentPeriod, dutyCycle, formatPct, formatDuration, formatElapsed, normalizeEntities, toFormData, fromFormData,
-  sanitizeColor, invalidColors, normalizeStates, validateStates, rangesOverlap, rangeText, classifyRange, smoothIntervals,
+  sanitizeColor, invalidColors, prepareEntityMode, parseMultiRange, classifyMulti, bandText, smoothIntervals,
+  resolveStatusColor, buildSchema,
 };
 
 if (!customElements.get(CARD_TAG)) {
@@ -1377,7 +1513,7 @@ if (!customElements.get(CARD_TAG)) {
   window.customCards.push({
     type: CARD_TAG,
     name: "Status Timeline Card",
-    description: "Daily on/off timelines for up to 3 entities (total on-time, duty cycle) or range timelines with named, colored states.",
+    description: "Daily timelines for up to 3 entities: On/Off, single threshold or multiple ranges with colored statuses, total and duty cycle.",
     preview: true,
     documentationURL: "https://github.com/Gaudi111/status-timeline-card",
   });
