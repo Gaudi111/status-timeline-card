@@ -1,84 +1,133 @@
 # Status Timeline Card
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Gaudi111&repository=status-timeline-card&category=plugin)
+[![Open your Home Assistant instance and open this repository in HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Gaudi111&repository=status-timeline-card&category=plugin)
 
-![version](https://img.shields.io/github/v/release/Gaudi111/status-timeline-card)
-[![HACS](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz)
+[![GitHub release](https://img.shields.io/github/v/release/Gaudi111/status-timeline-card)](https://github.com/Gaudi111/status-timeline-card/releases)
+[![HACS](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://hacs.xyz)
 [![Validate](https://github.com/Gaudi111/status-timeline-card/actions/workflows/validate.yml/badge.svg)](https://github.com/Gaudi111/status-timeline-card/actions/workflows/validate.yml)
-· [Changelog](CHANGELOG.md)
 
+A Home Assistant Lovelace card that shows the recorded history of your entities as **one horizontal bar per day**:
 
-Lovelace card showing the **on/off history of up to 3 entities** as **grouped horizontal bars per day**, with the **total on-time** and **duty cycle %** on the right of each bar.
+- **Timeline mode**: up to 3 entities with ON / OFF periods, total on-time and duty cycle.
+- **Multiple ranges mode**: one numeric entity split into colored statuses (e.g. *Idle / Running / Defrost / Fault*).
 
-Based on the idea of [schedule-timeline-card](https://github.com/andregoncalvespires/schedule-timeline-card) by andregoncalvespires, reworked to read recorded history.
+Based on the idea and layout of [schedule-timeline-card](https://github.com/andregoncalvespires/schedule-timeline-card) by andregoncalvespires, reworked to read recorded history.
 
+## Screenshots
 
-### What's new in 2026.12
-- **Display mode per entity**: ON / OFF, **Single range** (one threshold) or **Multiple ranges** (up to 4 adjacent ranges plus below / above, each mapped to a colored status).
-- Optional duty cycle for multiple ranges, from the statuses you choose.
+![On-Off Entity Dashboard Screenshot](images/tv-timeline.png)
+
+![Numeric Entity Dashboard Screenshot](images/fridge-timeline.png)
+
+## What's new in 2026.12.1
+
+- **Two card modes**: *Timeline* (up to 3 ON/OFF entities, by state mapping or threshold) and *Multiple ranges* (one numeric entity split into colored statuses).
+- **Range table in the visual editor**: one row per range, with number boxes, `<` / `≤`, status and color picker; ranges are always adjacent.
 - **`min_duration`**: merges changes shorter than N seconds, to smooth noisy sensors.
 - Full history in [CHANGELOG.md](CHANGELOG.md).
 
 ## Features
-- **Up to 3 entities** per card, clustered bars per day, each with its **own color**.
-- **Total on-time** and **duty cycle %** per bar.
-- **How long ON / OFF** shown in each state chip (selectable independently).
-- **Running indicator** on today's total while the entity is ON.
-- **Current state chips** in each entity's color, using the configured ON/OFF mapping; numeric threshold entities also show the live value.
-- **OFF mapping** (`off_states`): e.g. treat `unavailable` / `unknown` as OFF.
-- **Duration inside each ON block**, shown only when it fits.
-- **Logical day**: `day_start` / `day_end` (e.g. 04:00 → 04:00), validated so days never overlap.
+
+- **Configurable logical day**: `day_start` / `day_end` (e.g. 04:00 → 04:00). Windows crossing midnight and partial windows (e.g. 08:00 → 20:00) are supported.
 - **1 to 10 days**, newest or oldest first, optionally excluding the current day.
-- Per-entity summary (total, average, duty cycle), hour axis, now marker, tooltips, `on_above`, `invert`,
-  time zone / DST aware, visual editor, ES / EN / PT.
-- **Display mode per entity**: ON / OFF, Single range or Multiple ranges.
+- **Timeline mode**: up to 3 entities (grouped bars), each ON/OFF by state mapping or by a single threshold.
+- **Multiple ranges mode**: one numeric entity split into below, up to 4 adjacent ranges and above, with colored statuses and an optional duty cycle.
+- **Total on-time and duty cycle %** per bar, plus a summary footer.
+- **How long ON / OFF** (or in the current status) shown in each state chip.
+- **Running indicator** on today's total while the entity is ON.
 - **Minimum duration** filter to hide short blips.
+- Hour axis, "now" marker, hatched unavailable periods, tooltips with start → end (duration), durations inside the bars.
+- Time zone aware (server or browser time zone, following the user profile), DST safe.
+- Visual editor, theme colors, English / Spanish / Portuguese texts.
 
 ## Installation
-**Marketplace / HACS (recommended)**: click the button above, or search for *Status Timeline Card*
-(Settings → Marketplace on Home Assistant 2026.11+, or HACS on older versions). Download, then reload the browser (Ctrl+F5).
 
-**Custom repository** (until the card is listed in the store): HACS → ⋮ → Custom repositories → `https://github.com/Gaudi111/status-timeline-card`, category **Dashboard** → download → Ctrl+F5.
+### Home Assistant Marketplace / HACS
 
-**Manual**: copy `status-timeline-card.js` to `/config/www/` and add `/local/status-timeline-card.js?v=2026.12` as a JavaScript module resource (change `?v=` on each update).
+1. Click the **Open in HACS** button above, or search for **Status Timeline Card** in HACS (Marketplace from Home Assistant 2026.11).
+2. Install it and reload the browser (Ctrl+F5).
 
+### HACS custom repository (until the card is listed in the store)
 
-## Usage
+1. HACS → ⋮ → **Custom repositories**.
+2. Add `https://github.com/Gaudi111/status-timeline-card` with category **Dashboard**.
+3. Install **Status Timeline Card** and reload the browser (Ctrl+F5).
+
+### Manual
+
+1. Copy `status-timeline-card.js` to `/config/www/`.
+2. Settings → Dashboards → ⋮ → **Resources** → add `/local/status-timeline-card.js?v=2026.12.1` as a **JavaScript module**.
+3. Reload the browser (Ctrl+F5). Change the `?v=` value after each update.
+
+## Card modes
+
+| `mode` | Entities | Each entity | Duty cycle |
+|---|---|---|---|
+| `timeline` (default) | 1–3 | `display_mode: on_off` (state mapping) or `single_range` (threshold) | ON time |
+| `multi_range` | 1 (numeric) | below + 1–4 adjacent ranges + above, each with a status and color | Optional: `duty_states` |
+
+### Timeline
+
 ```yaml
 type: custom:status-timeline-card
-title: Water system
 day_start: "04:00"
 day_end: "04:00"
 days: 7
-off_states: [unavailable, unknown]
 entities:
-  - entity: binary_sensor.water_pump
-    name: Pump
-    color: "#2196f3"
-  - entity: switch.pressure_booster
-    name: Booster
-    color: "#ff9800"
+  - entity: switch.water_pump                 # on_off (default)
   - entity: sensor.heater_power
-    name: Heater
-    color: "#e91e63"
-    on_above: 10          # W → chip shows "152.3 W │ On"
+    display_mode: single_range
+    threshold: 10                             # ON when power > 10 W
+  - entity: sensor.room_temperature
+    display_mode: single_range
+    threshold: 19
+    threshold_op: ">="
+    on_when: below                            # ON when temperature < 19
 ```
 
+- **ON / OFF**: states listed in `on_states` count as ON; states in `off_states` count as OFF (e.g. map `unavailable` to OFF). `invert` counts OFF time instead.
+- **Single range**: `threshold` with `threshold_op` (`>` or `>=`) and `on_when` (`above` or `below`).
+- `on_above` / `invert` from earlier versions still work and are treated as Single range.
+
+### Multiple ranges
+
+```yaml
+type: custom:status-timeline-card
+mode: multi_range
+entity: sensor.fridge_power
+min_duration: 60
+below: { status: Idle, color: "#9e9e9e" }                                  # x < 5
+ranges:
+  - { min: 5, max: 150, max_op: "<=", status: Running, color: "#2196f3" }  # 5 ≤ x ≤ 150
+  - { max: 260, status: Defrost, color: "#ff5722" }                         # 150 < x < 260
+above: { status: Fault, color: "#000000" }                                  # x ≥ 260
+duty_states: [Running, Defrost]
+```
+
+- Only range 1 has a `min` (`min_op`: `<=` default, or `<`). Each later range starts where the previous one ends, so there are no gaps or overlaps.
+- `max_op` is `<` (default) or `<=`. The value exactly at a limit belongs to the side that includes it: `max_op: "<="` puts 150 in range 1, and range 2 starts at `150 <`.
+- `status` can be `ON`, `OFF` or any text. Rows with the same status share one color (the first one), one legend entry and one total.
+- `duty_states` (optional) lists the statuses counted as ON for the total, duty cycle and running indicator. Without it, there is no total or duty cycle.
+- Non-numeric states (e.g. `unavailable`) are shown hatched.
+
+**Visual editor:** choose *Card mode → Multiple ranges*. The range table shows one row per range, `[min] [≤] x [<] [max] ⇒ status ■`, with **+ Add range** (up to 4), **✕** to remove, and duty-cycle checkboxes.
+
 ## Current-state chips
-| Entity type | Chip content |
+
+Above the bars, each entity has a chip with its icon, name and current state. Click it to open the entity's more-info dialog.
+
+| `state_display` | Badge text |
 |---|---|
-| Numeric with `on_above` | `Name │ value with unit │ On/Off` (status from the threshold rule, honoring `invert`). Hover: `152.3 W > 10 W (threshold) → On`. |
-| Numeric with `on_above`, state not numeric (e.g. `unavailable`) | `Name │ status` following `off_states` (Off if mapped, otherwise Unavailable). |
-| Other entities | `Name │ state` according to `state_display`. |
+| `mapped` (default) | Raw state, unless it was remapped (`off_states`, `invert`) |
+| `mapped_only` | Always On / Off |
+| `raw` | Raw Home Assistant state |
 
-The status badge can also show how long the entity has been in its current state, e.g. `On · 2h 15m`:
-`show_on_duration` (default `true`) and `show_off_duration` (default `false`), card-wide or per entity.
-For numeric threshold entities the time counts from when the threshold was crossed, not from the last value change.
-If the period started before the loaded history, it is shown as `≥ 3d 4h`.
+Numeric threshold entities show their value and status, e.g. `Heater │ 152.3 W │ On`; the tooltip explains the rule (`152.3 W > 10 W (threshold) → On`). In Multiple ranges mode, the badge shows the current status in its color.
 
-Set `show_value: false` (card-wide or per entity) to hide the value and keep only the status. The value uses Home Assistant's formatting, so unit and decimals follow the entity's display precision setting.
+The badge can also show how long the entity has been in its current state, e.g. `On · 2h 15m`: `show_on_duration` (default `true`) and `show_off_duration` (default `false`), card-wide or per entity. For threshold entities the time counts from when the threshold was crossed, not from the last value change. If the period started before the loaded history, it is shown as `≥ 3d 4h`.
 
 ## Running indicator
+
 While an entity is ON, its total for the current day keeps increasing. `running_indicator` highlights it:
 
 | Value | Look |
@@ -87,142 +136,88 @@ While an entity is ON, its total for the current day keeps increasing. `running_
 | `badge` | Small `ON` pill left of the total |
 | `none` | No indicator |
 
-
-## Display modes
-
-Each entity has a `display_mode`:
-
-| Mode | For | Status | Duty cycle |
-|---|---|---|---|
-| `on_off` (default) | Any entity | `on_states` / `off_states` mapping | ON time |
-| `single_range` | Numeric | `threshold`, `threshold_op` (`>` or `>=`), `on_when` (`above` or `below`) | ON time |
-| `multi_range` | Numeric | below + 1–4 ranges + above, each with a status and color | Optional: `duty_states` |
-
-```yaml
-type: custom:status-timeline-card
-days: 7
-entities:
-  - entity: switch.water_pump                 # on_off
-  - entity: sensor.heater_power
-    display_mode: single_range
-    threshold: 10                             # power > 10 W = ON
-  - entity: sensor.fridge_power
-    display_mode: multi_range
-    min_duration: 60
-    below: { status: Idle, color: grey }      # x < 5
-    ranges:
-      - { min: 5, max: 150, max_op: "<=", status: Running, color: blue }   # 5 ≤ x ≤ 150
-      - { max: 260, status: Defrost, color: red }                           # 150 < x < 260
-    above: { status: Fault, color: "#000000" }                              # x ≥ 260
-    duty_states: [Running, Defrost]
-```
-
-**Multiple ranges**
-- Only range 1 has a `min` (with `min_op`, default `<=`). Each later range starts where the previous one ends, so ranges are always adjacent.
-- `max_op` is `<` (default) or `<=`. The value exactly at a limit belongs to the side that includes it: `max_op: "<="` puts 150 in range 1, and the next range starts at `150 <`.
-- `status` can be `ON`, `OFF` or any text. Rows with the same status share one color (the first defined), one legend entry and one total.
-- `duty_states` (optional) lists the statuses counted as ON for the total, duty cycle and running indicator.
-- Colors: any CSS color, or a theme color name (`red`, `blue`, `primary`, …) as chosen in the visual editor.
-- Non-numeric states (e.g. `unavailable`) are shown hatched.
-
-`on_above` / `invert` still work and are treated as Single range.
-
 ## Duty cycle
-`duty cycle = on-time / considered time`
 
-| `duty_cycle_basis` | Considered time | Current day at 16:00 (day starts 04:00, 6 h on) |
-|---|---|---|
-| `elapsed` (default) | Time elapsed in the day (full window for past days) | 6 / 12 h = **50%** |
-| `window` | Full day window, always | 6 / 24 h = **25%** |
-| `available` | Elapsed time minus unavailable / unrecorded time | 6 / 10 h = **60%** (with 2 h unavailable) |
+The duty cycle is the ON time divided by the considered time:
 
-## Day window rules
-| `day_start` → `day_end` | Result |
+| `duty_cycle_basis` | Divides by |
 |---|---|
-| `04:00` → `04:00` | Full 24 h day, 04:00 to 04:00 next day. |
-| `06:00` → `02:00` | 20 h day ending 02:00 next day. |
-| `04:00` → `06:00` | **Rejected**: would overlap the next day and count records twice. |
-| `08:00` → `20:00` + `partial_day: true` | Same-day window 08:00–20:00 only. |
+| `elapsed` (default) | Time elapsed so far today; the full day for past days |
+| `window` | The full day window, also for today |
+| `available` | Elapsed time minus unavailable or unrecorded time |
+
+States mapped to OFF count as off time. The summary footer uses the same basis across all displayed days.
 
 ## Options
+
 ### Card
+
 | Option | Default | Description |
 |---|---|---|
-| `entities` | – | List (max 3) of entity IDs or objects (see below). |
-| `entity` | – | Single entity (backward compatible). |
-| `title` | – | Optional card title. |
-| `day_start` / `day_end` | `00:00` | Logical day window (see rules above). |
-| `partial_day` | `false` | Allow `day_end` > `day_start` as a same-day window. |
-| `days` | `7` | 1–10. |
-| `include_today` | `true` | `false` = completed days only. |
-| `order` | `newest_first` | or `oldest_first`. |
-| `show_total` | `true` | Total on-time right of each bar. |
+| `mode` | `timeline` | `timeline` or `multi_range`. |
+| `entity` / `entities` | required | One entity, or a list of up to 3 (timeline). Items can be strings or objects with per-entity options. |
+| `title` | – | Card title. |
+| `day_start` | `00:00` | Start of the logical day. |
+| `day_end` | `00:00` | End of the logical day. Equal to `day_start` = 24 h; earlier = ends the next day. |
+| `partial_day` | `false` | Allow `day_end` later than `day_start` (same-day window). |
+| `days` | `7` | Days to display (1–10). |
+| `include_today` | `true` | `false` = show only completed days. |
+| `order` | `newest_first` | `newest_first` or `oldest_first`. |
+| `on_states` | on, open, home, playing, heat, cool, heating, cooling, active, detected, true | States counted as ON (case-insensitive). |
+| `off_states` | – | States mapped to OFF (e.g. `unavailable`). |
+| `invert` | `false` | Count OFF time instead. |
+| `below`, `ranges`, `above`, `duty_states` | – | Multiple ranges settings (see Card modes). |
+| `min_duration` | `0` | Seconds. Shorter changes are merged into the neighbouring state (unavailable periods are never merged). |
+| `show_total` | `true` | Total on-time column. |
 | `total_format` | `hm` | `hm` (5h 07m) or `decimal` (5.12 h). |
-| `running_indicator` | `box` | `box`, `badge` or `none`: highlight today's total while the entity is ON. |
-| `show_on_duration` | `true` | Show how long the entity has been ON in the state chip. |
-| `show_off_duration` | `false` | Show how long the entity has been OFF in the state chip. |
-| `show_duty_cycle` | `true` | Duty cycle % right of the total. |
+| `running_indicator` | `box` | `box`, `badge` or `none`. |
+| `show_duty_cycle` | `true` | Duty cycle column. |
 | `duty_cycle_basis` | `elapsed` | `elapsed`, `window` or `available`. |
 | `duty_cycle_decimals` | `0` | 0–2. |
-| `show_state` | `true` | Current-state chips with color reference. |
-| `state_display` | `mapped` | `mapped`, `mapped_only` or `raw` (non-threshold entities). |
-| `show_value` | `true` | Show the live value in chips of numeric threshold entities. |
-| `show_block_values` | `true` | Duration inside ON blocks when it fits. |
-| `block_value_min_ms` | `0` | Only label blocks at least this long. |
-| `show_summary` / `show_hours` / `show_now` / `show_unavailable` | `true` | Footer, axis, now marker, hatched unavailable. |
-| `on_states` | on, open, home, … | Default ON states. |
-| `off_states` | `[]` | Default states forced to OFF (checked first). |
-| `on_above` / `invert` | – / `false` | Default numeric threshold / count OFF time. |
-| `row_height` | `0` (auto: 18 single, 14 grouped) | Bar height px. In-bar labels need ≥ 12. |
+| `show_state` | `true` | Current-state chips. |
+| `state_display` | `mapped` | `mapped`, `mapped_only` or `raw`. |
+| `show_value` | `true` | Show the value of numeric entities in the chip. |
+| `show_on_duration` | `true` | Show how long the entity has been ON (or in its status). |
+| `show_off_duration` | `false` | Show how long the entity has been OFF. |
+| `show_block_values` | `true` | Duration inside the bars, when it fits. |
+| `show_summary` | `true` | Summary footer. |
+| `show_legend` | `true` | Legend with the status colors (multiple ranges). |
+| `show_hours` / `show_now` / `show_unavailable` | `true` | Hour axis, "now" marker, hatched unavailable periods. |
 | `hour_step` | `0` (auto) | Hours between axis labels. |
-| `refresh_interval` | `300` | History reload seconds. |
-| `time_zone` | `auto` | `auto`, `server`, `local`. |
-| `off_color` / `unavailable_color` | theme | Bar background / hatch color (see *Colors*). |
-| display_mode | on_off | on_off or range. |
-| states | – | Range mode states (see Range mode). |
-| min_duration | 0 | Seconds. Shorter changes are merged into the neighbouring state (unavailable periods are never merged). |
-| show_legend | true | Legend with the status colors of Multiple-ranges entities. |
+| `row_height` | `0` (auto) | Bar height in px. |
+| `refresh_interval` | `300` | Seconds between history reloads (state changes are drawn live). |
+| `time_zone` | `auto` | `auto` (user profile), `server` or `local`. |
+| `on_color` / `off_color` / `unavailable_color` | theme | Color overrides (see Colors). |
 
-### Per entity
+### Per entity (timeline)
+
 | Option | Description |
 |---|---|
-| `entity` | Required. |
-| `name` / `icon` | Overrides. |
-| `color` | CSS color or `[r, g, b]` (see *Colors*). Defaults: blue, orange, green. |
-| `on_states`, `off_states`, `on_above`, `invert`, `show_value`, `show_on_duration`, `show_off_duration` | Override the card defaults. |
-| display_mode | on_off, single_range or multi_range. |
-| threshold, threshold_op, on_when | Single range settings. |
-| below, ranges, above, duty_states | Multiple ranges settings. |
-| min_duration | Overrides the card default. |
-
-### State classification order
-1. In `off_states` → **OFF**
-2. `unavailable` / `unknown` → **unavailable** (hatched, not counted as ON)
-3. `on_above` (numeric) → ON if value > threshold
-4. `on_states` → ON, anything else OFF
-`invert` swaps ON/OFF.
+| `entity` | Entity ID (required). |
+| `name` / `icon` / `color` | Overrides for the chip and bars. |
+| `display_mode` | `on_off` (default) or `single_range`. |
+| `threshold`, `threshold_op`, `on_when` | Single range settings. |
+| `on_states`, `off_states`, `invert`, `show_value`, `show_on_duration`, `show_off_duration`, `min_duration` | Override the card defaults. |
 
 ## Colors
-`color`, `off_color` and `unavailable_color` accept:
 
-| Format | Example |
-|---|---|
-| Hex | `"#2196f3"`, `"#fff"` |
-| Named | `red`, `teal` |
-| Functions | `"rgb(33,150,243)"`, `"rgba(0,0,0,.5)"`, `"hsl(200 80% 50%)"` |
-| Theme variable | `"var(--accent-color)"`, `"var(--my-color, #fff)"` |
-| RGB list | `[33, 150, 243]` |
+Color options accept:
 
-Values must be a valid CSS color and may not contain `; { } < > " ' \` `` ` `` or `@`.
-Invalid values are ignored (a warning is logged in the browser console and shown in the visual editor) and the default color is used.
+- Hex: `#2196f3`, `#29f`
+- Named colors: `red`, `orange`
+- `rgb()` / `hsl()`: `rgb(33,150,243)`
+- Theme variables: `var(--accent-color)`
+- `[r, g, b]` lists: `[33, 150, 243]`
+- Multiple ranges statuses also accept Home Assistant theme color names (`red`, `primary`, …).
 
-## Screenshots
-![On-Off Entity Dashboard Screenshot](images/tv-timeline.png)
-![Numeric Entity Dashboard Screenshot](images/fridge-timeline.png)
+Invalid values are ignored with a console warning and the default color is used.
 
 ## Notes
-- History comes from the recorder; for 10 previous days set `recorder: purge_keep_days: 14`.
-- With `day_start: "04:00"`, at 02:00 Tuesday the current row is still Monday.
+
+- Data comes from the recorder (`history/history_during_period`); entities excluded from the recorder show no history.
+- Time with no recorded history (e.g. before the first record) is shown as unavailable.
+- Days are DST safe: a day never overlaps the next day's start.
 
 ## License
-MIT. Original idea credited to schedule-timeline-card by andregoncalvespires.
+
+MIT. See [LICENSE](LICENSE).
