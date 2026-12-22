@@ -14,7 +14,8 @@ Based on the idea of [schedule-timeline-card](https://github.com/andregoncalvesp
 
 
 ### What's new in 2026.12
-- **Range mode**: split one sensor into named, colored states (numeric ranges and/or text states), with an *Outside range* state and a legend.
+- **Display mode per entity**: ON / OFF, **Single range** (one threshold) or **Multiple ranges** (up to 4 adjacent ranges plus below / above, each mapped to a colored status).
+- Optional duty cycle for multiple ranges, from the statuses you choose.
 - **`min_duration`**: merges changes shorter than N seconds, to smooth noisy sensors.
 - Full history in [CHANGELOG.md](CHANGELOG.md).
 
@@ -30,7 +31,7 @@ Based on the idea of [schedule-timeline-card](https://github.com/andregoncalvesp
 - **1 to 10 days**, newest or oldest first, optionally excluding the current day.
 - Per-entity summary (total, average, duty cycle), hour axis, now marker, tooltips, `on_above`, `invert`,
   time zone / DST aware, visual editor, ES / EN / PT.
-- **Range mode**: one entity split into named states, each in its own color.
+- **Display mode per entity**: ON / OFF, Single range or Multiple ranges.
 - **Minimum duration** filter to hide short blips.
 
 ## Installation
@@ -87,41 +88,44 @@ While an entity is ON, its total for the current day keeps increasing. `running_
 | `none` | No indicator |
 
 
-## Range mode
+## Display modes
 
-Set `display_mode: range` to split a single entity into named states. Each state uses a numeric range, a list of text states, or both:
+Each entity has a `display_mode`:
+
+| Mode | For | Status | Duty cycle |
+|---|---|---|---|
+| `on_off` (default) | Any entity | `on_states` / `off_states` mapping | ON time |
+| `single_range` | Numeric | `threshold`, `threshold_op` (`>` or `>=`), `on_when` (`above` or `below`) | ON time |
+| `multi_range` | Numeric | below + 1–4 ranges + above, each with a status and color | Optional: `duty_states` |
 
 ```yaml
 type: custom:status-timeline-card
-entity: sensor.fridge_power
-display_mode: range
-min_duration: 60
-states:
-  - name: Idle
-    lt: 5
-    color: "#9e9e9e"
-  - name: Running
-    gte: 5
-    lte: 150
-    color: "#2196f3"
-  - name: Defrost
-    gt: 150
-    lte: 260
-    color: "#ff5722"
-outside_name: Fault
+days: 7
+entities:
+  - entity: switch.water_pump                 # on_off
+  - entity: sensor.heater_power
+    display_mode: single_range
+    threshold: 10                             # power > 10 W = ON
+  - entity: sensor.fridge_power
+    display_mode: multi_range
+    min_duration: 60
+    below: { status: Idle, color: grey }      # x < 5
+    ranges:
+      - { min: 5, max: 150, max_op: "<=", status: Running, color: blue }   # 5 ≤ x ≤ 150
+      - { max: 260, status: Defrost, color: red }                           # 150 < x < 260
+    above: { status: Fault, color: "#000000" }                              # x ≥ 260
+    duty_states: [Running, Defrost]
 ```
 
-| Key | Meaning |
-|---|---|
-| `gt` / `gte` | Lower limit: `>` or `≥` (use one, or neither for no lower limit). |
-| `lt` / `lte` | Upper limit: `<` or `≤` (use one, or neither for no upper limit). |
-| `match` | Text states for this state, e.g. `[heating, preheating]` (case-insensitive). |
-| `name` / `color` | Label and CSS color. |
+**Multiple ranges**
+- Only range 1 has a `min` (with `min_op`, default `<=`). Each later range starts where the previous one ends, so ranges are always adjacent.
+- `max_op` is `<` (default) or `<=`. The value exactly at a limit belongs to the side that includes it: `max_op: "<="` puts 150 in range 1, and the next range starts at `150 <`.
+- `status` can be `ON`, `OFF` or any text. Rows with the same status share one color (the first defined), one legend entry and one total.
+- `duty_states` (optional) lists the statuses counted as ON for the total, duty cycle and running indicator.
+- Colors: any CSS color, or a theme color name (`red`, `blue`, `primary`, …) as chosen in the visual editor.
+- Non-numeric states (e.g. `unavailable`) are shown hatched.
 
-- Ranges must not overlap. A boundary value can belong to only one state, so `lte: 50` followed by `gte: 50` is rejected; use `lte: 50` and `gt: 50`.
-- Values that match no state are shown as **Outside range** (`outside_name`, `outside_color`). Unavailable periods stay hatched.
-- The visual editor has 4 state slots. More states can be added in YAML and are kept when you edit in the visual editor.
-- Range mode takes one entity. The total and duty cycle columns are not shown; hover over a bar for the time per state, and see the summary footer for totals.
+`on_above` / `invert` still work and are treated as Single range.
 
 ## Duty cycle
 `duty cycle = on-time / considered time`
@@ -176,11 +180,8 @@ outside_name: Fault
 | `off_color` / `unavailable_color` | theme | Bar background / hatch color (see *Colors*). |
 | display_mode | on_off | on_off or range. |
 | states | – | Range mode states (see Range mode). |
-| min_duration | 0 | Seconds. Shorter changes are merged into the neighbouring state (unavailable periods are never merged). Works in both modes. |
-| show_legend | true | Legend with the state colors (range mode). |
-| outside_name | Outside range | Name of the state for values that match no state. |
-| outside_color | theme | Color of the Outside range state. |
-
+| min_duration | 0 | Seconds. Shorter changes are merged into the neighbouring state (unavailable periods are never merged). |
+| show_legend | true | Legend with the status colors of Multiple-ranges entities. |
 
 ### Per entity
 | Option | Description |
@@ -189,6 +190,10 @@ outside_name: Fault
 | `name` / `icon` | Overrides. |
 | `color` | CSS color or `[r, g, b]` (see *Colors*). Defaults: blue, orange, green. |
 | `on_states`, `off_states`, `on_above`, `invert`, `show_value`, `show_on_duration`, `show_off_duration` | Override the card defaults. |
+| display_mode | on_off, single_range or multi_range. |
+| threshold, threshold_op, on_when | Single range settings. |
+| below, ranges, above, duty_states | Multiple ranges settings. |
+| min_duration | Overrides the card default. |
 
 ### State classification order
 1. In `off_states` → **OFF**
