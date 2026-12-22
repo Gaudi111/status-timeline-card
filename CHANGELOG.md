@@ -7,6 +7,19 @@ Versioning scheme:
 GitHub releases use the same number (HACS / Marketplace read them).
 Releases up to `2026.10.6` used `YYYY.MM.S` from the first release of the month and are kept unchanged.
 
+## 2026.12.2
+
+### Fixed
+- **Status badge time didn't match the bar.** A 2-second Unavailable gap (e.g. a sensor reconnect) split one period in two: the bar looked continuous, but the badge counted only from the gap.
+
+### Added
+- **`bridge_unavailable`** (seconds, default `60`, card-wide or per entity, both modes): Unavailable gaps shorter than this are absorbed into the state before them, so the bar, its labels, the badge, totals and duty cycle all see one period. Longer outages are still shown hatched. `0` turns it off (2026.12.1 behaviour).
+- **`background` color** for multiple-ranges statuses: draws the status like the empty bar (theme background), e.g. for OFF. Its chip badge and bar labels use neutral text colors so they stay readable.
+- Range table: **Background** checkbox next to each color picker (the picker can't choose transparent).
+
+### Changed
+- Legend and summary color dots have a thin outline, so background / transparent statuses stay visible.
+
 ## 2026.12.1
 
 ### Changed
