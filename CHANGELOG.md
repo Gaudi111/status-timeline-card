@@ -7,6 +7,26 @@ Versioning scheme:
 GitHub releases use the same number (HACS / Marketplace read them).
 Releases up to `2026.10.6` used `YYYY.MM.S` from the first release of the month and are kept unchanged.
 
+## 2026.12.1
+
+### Changed
+- **Card mode** (`mode`): `timeline` (default) or `multi_range`.
+  - `timeline`: up to 3 entities, each ON / OFF by state mapping (`display_mode: on_off`) or by a single threshold (`display_mode: single_range`). Total, duty cycle and running indicator as before.
+  - `multi_range`: one numeric entity split into *below*, 1–4 adjacent ranges and *above*, each with a status and color. `below`, `ranges`, `above` and `duty_states` are set at card level.
+- Multiple ranges is no longer a per-entity `display_mode` in a timeline. 2026.12 configs with a single `display_mode: multi_range` entity keep working; the visual editor moves their range settings to card level on the first edit.
+- Default bar height in `multi_range` mode is 24 px.
+
+### Added
+- **Range table in the visual editor**: one compact row per range with number boxes, `<` / `≤` operators, status and a color picker, e.g. `[5] [≤] x [≤] [150] ⇒ Running ■`.
+  - Range 2–4 start automatically where the previous range ends (shown read-only, e.g. `150 <`); *Below* and *Above* limits are shown automatically too.
+  - **+ Add range** (up to 4) and **✕** to remove a range. Removing range 1 keeps its start on the next range.
+  - Status suggestions `ON` / `OFF`, any text allowed. Rows with the same status show the color of the first one (locked).
+  - Duty cycle: checkboxes with the defined statuses; none selected = no duty cycle.
+- Validation messages for the whole card in the editor (same checks as the card).
+
+### Fixed
+- Range rows were rendered by the standard form as one full-width field per value, instead of one row per range.
+
 ## 2026.12
 
 ### Added
