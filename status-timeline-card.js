@@ -16,7 +16,7 @@
  * https://github.com/andregoncalvespires/schedule-timeline-card
  */
 
-const CARD_VERSION = "2026.12.1";
+const CARD_VERSION = "2026.12.2";
 const CARD_TAG = "status-timeline-card";
 const EDITOR_TAG = "status-timeline-card-editor";
 const DAY_MS = 86400000;
@@ -76,6 +76,7 @@ const DEFAULTS = {
   off_color: "",
   unavailable_color: "",
   min_duration: 0,
+  bridge_unavailable: 60,
   show_legend: true,
 };
 
@@ -286,6 +287,7 @@ function resolveStatusColor(v) {
   if (typeof v !== "string") return v;
   const s = v.trim().toLowerCase();
   if (!s || s === "none" || s === "state" || s === "default") return null;
+  if (s === "background") return "var(--stc-off)";   // same color as the empty bar
   if (UI_COLORS.includes(s)) return `var(--${s}-color)`;
   return v.trim();
 }
@@ -338,7 +340,10 @@ function parseMultiRange(e, label) {
     lo = max; loInc = maxOp === "<";
   });
   bands.push({ lo, loInc, hi: Infinity, hiInc: false, k: statusIdx(e.above, "Above range", "above") });
-  statuses.forEach((s, k) => { if (s.color === null) s.color = RANGE_PALETTE[k % RANGE_PALETTE.length]; });
+  statuses.forEach((s, k) => {
+    if (s.color === null) s.color = RANGE_PALETTE[k % RANGE_PALETTE.length];
+    s.bg = s.color === "var(--stc-off)" || s.color === "transparent";   // looks like the empty bar
+  });
   bands.forEach((b) => statuses[b.k].rows.push(bandText(b)));
   const notes = [];
   for (let j = 1; j < bands.length; j++)
@@ -360,6 +365,25 @@ function classifyMulti(state, ec) {
   }
   return "unav";
 }
+/**
+ * bridge_unavailable: an unavailable segment shorter than maxMs (e.g. a 2-second sensor
+ * reconnect) is absorbed into the previous segment, or into the next one when it is the
+ * first segment. The last (still running) segment is kept. Longer outages stay hatched.
+ */
+function bridgeUnavailable(intervals, maxMs) {
+  if (!(maxMs > 0) || intervals.length < 2) return intervals;
+  const out = [];
+  intervals.forEach((it, i) => {
+    const last = out[out.length - 1];
+    const brief = it.c === "unav" && i < intervals.length - 1 && it.b - it.a < maxMs;
+    if (brief && last && last.b === it.a) { last.b = it.b; return; }
+    if (brief && !last) { const nx = intervals[i + 1]; out.push({ a: it.a, b: it.b, c: nx.c }); return; }
+    if (last && last.c === it.c && last.b === it.a) { last.b = it.b; return; }
+    out.push({ ...it });
+  });
+  return out;
+}
+
 /**
  * min_duration smoothing: a segment shorter than minMs is absorbed into the previous
  * segment (or into the next one when there is no usable previous segment).
@@ -551,6 +575,7 @@ function prepareEntityMode(e, i, c) {
     throw new Error(`${label}: invalid display_mode "${mode}". Use one of: ${DISPLAY_MODES.join(", ")}.`);
   e.display_mode = mode;
   e._minDurMs = Math.max(0, Number(e.min_duration ?? c.min_duration) || 0) * 1000;
+  e._bridgeMs = Math.max(0, Number(e.bridge_unavailable ?? c.bridge_unavailable) || 0) * 1000;
   e._bands = null; e._states = null; e._dutyKeys = null; e._notes = []; e._thrInc = false;
   if (mode === "on_off") {
     e.on_above = null;
@@ -904,11 +929,12 @@ class StatusTimelineCard extends HTMLElement {
     if (per) tip += ` · ${per.sinceTxt} (${per.dur})`;
     const valueHtml = numeric && e.ec.show_value !== false ? `<span class="val">${esc(val)}</span>` : "";
     const durHtml = per ? `<span class="dur">${esc(per.dur)}</span>` : "";
-    const badgeAttr = idx === null ? "" : ` data-s="${i}:${idx}"`;
+    const bg = idx !== null && e.ec._states[idx].bg;   // background-colored status: neutral badge
+    const badgeAttr = idx === null || bg ? "" : ` data-s="${i}:${idx}"`;
     return `<div class="chip ${idx === null ? "unav" : "rng"}" data-i="${i}" data-e="${i}" title="${esc(tip)}">
         <span class="ico">${icon ? `<ha-icon icon="${esc(icon)}"></ha-icon>` : `<ha-state-icon data-i="${i}"></ha-state-icon>`}</span>
         <span class="nm">${esc(e.name)}</span>
-        ${valueHtml}<span class="badge${idx === null ? "" : " st"}"${badgeAttr}>${esc(badge)}${durHtml}</span>
+        ${valueHtml}<span class="badge${idx === null || bg ? "" : " st"}"${badgeAttr}>${esc(badge)}${durHtml}</span>
       </div>`;
   }
 
@@ -964,7 +990,8 @@ class StatusTimelineCard extends HTMLElement {
     for (const e of ents) {
       e.name = e.ec.name || e.st?.attributes?.friendly_name || e.ec.entity;
       e.intervals = this._history && e.st
-        ? smoothIntervals(buildIntervals(this._changes(e.ec.entity), now, e.ec), e.ec._minDurMs) : [];
+        ? smoothIntervals(bridgeUnavailable(buildIntervals(this._changes(e.ec.entity), now, e.ec), e.ec._bridgeMs),
+          e.ec._minDurMs) : [];
       e.cur = e.st ? classify(e.st.state, e.ec) : "unav";
       e.totalOn = 0; e.totalBase = 0; e.days = 0; e.totalMs = {};
     }
@@ -1017,7 +1044,7 @@ class StatusTimelineCard extends HTMLElement {
             const tip = `${e.name} · ${this._clsText(e.ec, b.c)}: ${this._fmtTime(b.a, tz, r.dateUtc)} → ${this._fmtTime(b.b, tz, r.dateUtc)} (${dur})`;
             const showV = c.show_block_values && b.c !== "unav" && (b.b - b.a) >= Number(c.block_value_min_ms || 0);
             const sIdx = multiR ? this._stateIdx(e.ec, b.c) : null;
-            const cls = sIdx !== null ? "st" : b.c === "on" ? "on" : "unav";
+            const cls = sIdx !== null ? (e.ec._states[sIdx].bg ? "st bg" : "st") : b.c === "on" ? "on" : "unav";
             const sAttr = sIdx !== null ? ` data-s="${i}:${sIdx}"` : "";
             return `<div class="blk ${cls}"${sAttr} style="left:${left.toFixed(3)}%;width:${Math.max(width, 0.15).toFixed(3)}%" title="${esc(tip)}">${showV ? `<span class="v">${esc(dur)}</span>` : ""}</div>`;
           }).join("");
@@ -1126,6 +1153,8 @@ class StatusTimelineCard extends HTMLElement {
         .gl { position:absolute; top:0; bottom:0; width:1px; background: var(--divider-color, rgba(127,127,127,.25)); }
         .blk { position:absolute; top:0; bottom:0; overflow:hidden; display:flex; align-items:center; justify-content:center; }
         .blk.on, .blk.st { background: var(--c); }
+        .blk.bg .v { color: var(--secondary-text-color); text-shadow: none; }
+        .dot { box-shadow: 0 0 0 1px var(--divider-color, rgba(127,127,127,.35)); }
         .blk.unav { background: repeating-linear-gradient(45deg, var(--stc-un) 0 3px, transparent 3px 6px); opacity:.6; }
         .blk .v { font-size: clamp(9px, calc(var(--stc-h) - 5px), 11px); line-height:1; color:#fff; white-space:nowrap;
                   font-variant-numeric: tabular-nums; text-shadow: 0 0 2px rgba(0,0,0,.55); pointer-events:none; visibility:hidden; }
@@ -1181,7 +1210,7 @@ class StatusTimelineCard extends HTMLElement {
 /* Visual editor                                                       */
 /* ------------------------------------------------------------------ */
 
-const E_FIELDS = ["entity", "name", "color", "icon", "show_value", "show_on_duration", "show_off_duration", "min_duration"];
+const E_FIELDS = ["entity", "name", "color", "icon", "show_value", "show_on_duration", "show_off_duration", "min_duration", "bridge_unavailable"];
 const _has = (v) => v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && !v.length);
 const _clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 const DEFAULT_MULTI = {
@@ -1312,7 +1341,10 @@ function entitySection(i, e, cfg, labels, mode) {
     ] },
   ];
   if (mode === "multi_range") {
-    schema.push({ name: `${p}min_duration`, selector: { number: { min: 0, max: 86400, step: 1, mode: "box", unit_of_measurement: "s" } } });
+    schema.push({ type: "grid", name: "", flatten: true, schema: [
+      { name: `${p}min_duration`, selector: { number: { min: 0, max: 86400, step: 1, mode: "box", unit_of_measurement: "s" } } },
+      { name: `${p}bridge_unavailable`, selector: { number: { min: 0, max: 3600, step: 1, mode: "box", unit_of_measurement: "s" } } },
+    ] });
     return { type: "expandable", name: "", flatten: true, expanded: true, title: "Entity", schema };
   }
   const em = e.entity ? inferMode(e, cfg) : "on_off";
@@ -1321,6 +1353,7 @@ function entitySection(i, e, cfg, labels, mode) {
       { value: "on_off", label: "ON / OFF (state mapping)" },
       { value: "single_range", label: "Single range (threshold)" }] } } },
     { name: `${p}min_duration`, selector: { number: { min: 0, max: 86400, step: 1, mode: "box", unit_of_measurement: "s" } } },
+    { name: `${p}bridge_unavailable`, selector: { number: { min: 0, max: 3600, step: 1, mode: "box", unit_of_measurement: "s" } } },
   ] });
   if (em === "on_off") {
     schema.push(
@@ -1405,6 +1438,7 @@ function buildSchemas(cfg, labels = {}) {
       { name: "off_states", selector: { select: { multiple: true, custom_value: true, options: ["unavailable", "unknown"] } } },
       { name: "invert", selector: { boolean: {} } },
       { name: "min_duration", selector: { number: { min: 0, max: 86400, step: 1, mode: "box", unit_of_measurement: "s" } } },
+      { name: "bridge_unavailable", selector: { number: { min: 0, max: 3600, step: 1, mode: "box", unit_of_measurement: "s" } } },
     ] },
     { type: "expandable", name: "", flatten: true, title: "Appearance & advanced", schema: [
       { name: "off_color", selector: { text: {} } },
@@ -1440,6 +1474,7 @@ const LABELS = {
   refresh_interval: "History refresh (s)", time_zone: "Time zone",
   entity: "Entity", name: "Name", icon: "Icon", color: "Color (CSS, e.g. #2196f3)",
   display_mode: "Display mode", min_duration: "Min. duration (s, shorter changes are merged)",
+  bridge_unavailable: "Bridge unavailable gaps shorter than (s, 0 = off)",
   threshold_op: "Condition", threshold: "Threshold", on_when: "Status",
 };
 
@@ -1471,6 +1506,7 @@ const RT_STYLE = `
 .stc-rt .duty { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--divider-color, #ddd); }
 .stc-rt .duty .opts { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 6px; font-size: 14px; }
 .stc-rt .duty label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.stc-rt label.bgc { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--secondary-text-color); cursor: pointer; }
 `;
 
 /** Small DOM helper: never uses innerHTML, all text goes through textContent / value. */
@@ -1582,11 +1618,15 @@ class StatusTimelineCardEditor extends HTMLElement {
       onchange: (ev) => { const v = ev.target.value.trim(); if (v) row.status = v; else delete row.status; this._commit(true); } });
     const colorIn = (row, k, label) => _el("input", { type: "color", value: _toHex(resolveStatusColor(row.color)) || RANGE_PALETTE[k % RANGE_PALETTE.length], "aria-label": label,
       onchange: (ev) => { row.color = ev.target.value; this._commit(); } });
+    const isBg = (row) => ["background", "transparent"].includes(String(row.color ?? "").trim().toLowerCase());
     const addRow = (key, row, fb, kids) => {
       const st = statusIn(row, fb, `${fb} status`);
       const col = colorIn(row, this._rows.length, `${fb} color`);
-      this._rows.push({ key, row, fb, col });
-      host.append(_el("div", { class: "row" }, ...kids, _el("span", { class: "arr", text: "⇒" }), st, col));
+      const bgc = _el("input", { type: "checkbox", checked: isBg(row), "aria-label": `${fb}: background color`,
+        onchange: (ev) => { if (ev.target.checked) row.color = "background"; else row.color = col.value; this._commit(); } });
+      this._rows.push({ key, row, fb, col, bgc, isBg });
+      host.append(_el("div", { class: "row" }, ...kids, _el("span", { class: "arr", text: "⇒" }), st, col,
+        _el("label", { class: "bgc", title: "Draw this status like the empty bar (background color)" }, bgc, document.createTextNode("Background"))));
     };
 
     m.below = m.below && typeof m.below === "object" ? m.below : {};
@@ -1638,13 +1678,14 @@ class StatusTimelineCardEditor extends HTMLElement {
       const name = (String(r.row.status ?? "").trim() || r.fb).toLowerCase();
       const owner = firstOf[name];
       if (owner) {
-        r.col.disabled = true;
-        r.col.value = owner.col.value;
+        r.col.disabled = true; r.bgc.disabled = true;
+        r.col.value = owner.col.value; r.bgc.checked = owner.bgc.checked;
         r.col.title = `Same status as ${owner.fb}: uses its color`;
       } else {
         firstOf[name] = r;
-        r.col.disabled = false;
-        r.col.title = "";
+        r.bgc.disabled = false;
+        r.col.disabled = r.isBg(r.row);
+        r.col.title = r.col.disabled ? "Background color selected" : "";
       }
     }
   }
@@ -1746,7 +1787,7 @@ StatusTimelineCard._helpers = {
   parseTime, validateWindow, computeRows, classify, isRemapped, isNumericRule, buildIntervals, clipToWindow,
   currentPeriod, dutyCycle, formatPct, formatDuration, formatElapsed, normalizeEntities, toFormData, fromFormData,
   sanitizeColor, invalidColors, prepareEntityMode, parseMultiRange, classifyMulti, bandText, smoothIntervals,
-  resolveStatusColor, buildSchema, resolveConfig, cardMode, multiSource,
+  resolveStatusColor, buildSchema, resolveConfig, cardMode, multiSource, bridgeUnavailable,
 };
 
 if (!customElements.get(CARD_TAG)) {
