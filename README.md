@@ -19,11 +19,10 @@ Based on the idea and layout of [schedule-timeline-card](https://github.com/andr
 
 ![Numeric Entity Dashboard Screenshot](images/fridge-timeline.png)
 
-## What's new in 2026.12.1
+## What's new in 2026.12.2
 
-- **Two card modes**: *Timeline* (up to 3 ON/OFF entities, by state mapping or threshold) and *Multiple ranges* (one numeric entity split into colored statuses).
-- **Range table in the visual editor**: one row per range, with number boxes, `<` / `≤`, status and color picker; ranges are always adjacent.
-- **`min_duration`**: merges changes shorter than N seconds, to smooth noisy sensors.
+- **Fixed:** the status badge time now matches the bar. Short Unavailable gaps (e.g. a 2-second sensor reconnect) are bridged with `bridge_unavailable` (default 60 s) instead of splitting the period.
+- **`background` color** for multiple-ranges statuses (e.g. OFF), with a **Background** checkbox in the range table.
 - Full history in [CHANGELOG.md](CHANGELOG.md).
 
 ## Features
@@ -35,7 +34,7 @@ Based on the idea and layout of [schedule-timeline-card](https://github.com/andr
 - **Total on-time and duty cycle %** per bar, plus a summary footer.
 - **How long ON / OFF** (or in the current status) shown in each state chip.
 - **Running indicator** on today's total while the entity is ON.
-- **Minimum duration** filter to hide short blips.
+- **Minimum duration** filter to hide short blips, and **bridging** of short Unavailable gaps.
 - Hour axis, "now" marker, hatched unavailable periods, tooltips with start → end (duration), durations inside the bars.
 - Time zone aware (server or browser time zone, following the user profile), DST safe.
 - Visual editor, theme colors, English / Spanish / Portuguese texts.
@@ -56,7 +55,7 @@ Based on the idea and layout of [schedule-timeline-card](https://github.com/andr
 ### Manual
 
 1. Copy `status-timeline-card.js` to `/config/www/`.
-2. Settings → Dashboards → ⋮ → **Resources** → add `/local/status-timeline-card.js?v=2026.12.1` as a **JavaScript module**.
+2. Settings → Dashboards → ⋮ → **Resources** → add `/local/status-timeline-card.js?v=2026.12.2` as a **JavaScript module**.
 3. Reload the browser (Ctrl+F5). Change the `?v=` value after each update.
 
 ## Card modes
@@ -108,9 +107,16 @@ duty_states: [Running, Defrost]
 - `max_op` is `<` (default) or `<=`. The value exactly at a limit belongs to the side that includes it: `max_op: "<="` puts 150 in range 1, and range 2 starts at `150 <`.
 - `status` can be `ON`, `OFF` or any text. Rows with the same status share one color (the first one), one legend entry and one total.
 - `duty_states` (optional) lists the statuses counted as ON for the total, duty cycle and running indicator. Without it, there is no total or duty cycle.
-- Non-numeric states (e.g. `unavailable`) are shown hatched.
+- `color: background` draws a status like the empty bar (e.g. OFF); in the editor, tick **Background** next to the color picker. `transparent` also works in YAML.
+- Non-numeric states (e.g. `unavailable`) are shown hatched; gaps shorter than `bridge_unavailable` are bridged (see below).
 
 **Visual editor:** choose *Card mode → Multiple ranges*. The range table shows one row per range, `[min] [≤] x [<] [max] ⇒ status ■`, with **+ Add range** (up to 4), **✕** to remove, and duty-cycle checkboxes.
+
+## Short Unavailable gaps
+
+Sensors sometimes drop to `unavailable` for a second or two (Wi-Fi reconnect, integration reload). Without handling, that splits a running period: the bar still looks continuous, but the status badge restarts its timer.
+
+`bridge_unavailable` (seconds, default `60`) absorbs Unavailable gaps shorter than that into the state before them. Longer outages are still shown hatched and excluded from the `available` duty-cycle basis. Set `0` to show every gap. It can be set card-wide or per entity, in both modes.
 
 ## Current-state chips
 
@@ -168,6 +174,7 @@ States mapped to OFF count as off time. The summary footer uses the same basis a
 | `invert` | `false` | Count OFF time instead. |
 | `below`, `ranges`, `above`, `duty_states` | – | Multiple ranges settings (see Card modes). |
 | `min_duration` | `0` | Seconds. Shorter changes are merged into the neighbouring state (unavailable periods are never merged). |
+| `bridge_unavailable` | `60` | Seconds. Unavailable gaps shorter than this are absorbed into the previous state; `0` = off. |
 | `show_total` | `true` | Total on-time column. |
 | `total_format` | `hm` | `hm` (5h 07m) or `decimal` (5.12 h). |
 | `running_indicator` | `box` | `box`, `badge` or `none`. |
@@ -197,7 +204,7 @@ States mapped to OFF count as off time. The summary footer uses the same basis a
 | `name` / `icon` / `color` | Overrides for the chip and bars. |
 | `display_mode` | `on_off` (default) or `single_range`. |
 | `threshold`, `threshold_op`, `on_when` | Single range settings. |
-| `on_states`, `off_states`, `invert`, `show_value`, `show_on_duration`, `show_off_duration`, `min_duration` | Override the card defaults. |
+| `on_states`, `off_states`, `invert`, `show_value`, `show_on_duration`, `show_off_duration`, `min_duration`, `bridge_unavailable` | Override the card defaults. |
 
 ## Colors
 
@@ -208,7 +215,7 @@ Color options accept:
 - `rgb()` / `hsl()`: `rgb(33,150,243)`
 - Theme variables: `var(--accent-color)`
 - `[r, g, b]` lists: `[33, 150, 243]`
-- Multiple ranges statuses also accept Home Assistant theme color names (`red`, `primary`, …).
+- Multiple ranges statuses also accept Home Assistant theme color names (`red`, `primary`, …), `background` (same as the empty bar) and `transparent`.
 
 Invalid values are ignored with a console warning and the default color is used.
 
