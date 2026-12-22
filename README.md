@@ -13,9 +13,9 @@ Lovelace card showing the **on/off history of up to 3 entities** as **grouped ho
 Based on the idea of [schedule-timeline-card](https://github.com/andregoncalvespires/schedule-timeline-card) by andregoncalvespires, reworked to read recorded history.
 
 
-## What's new in 2026.11.2
-- **How long ON / OFF** in the state chip, e.g. `On · 2h 15m` (`show_on_duration`, `show_off_duration`).
-- **Running indicator**: today's total is shown in a colored box (or with an `ON` badge) while the entity is ON.
+### What's new in 2026.12
+- **Range mode**: split one sensor into named, colored states (numeric ranges and/or text states), with an *Outside range* state and a legend.
+- **`min_duration`**: merges changes shorter than N seconds, to smooth noisy sensors.
 - Full history in [CHANGELOG.md](CHANGELOG.md).
 
 ## Features
@@ -30,6 +30,8 @@ Based on the idea of [schedule-timeline-card](https://github.com/andregoncalvesp
 - **1 to 10 days**, newest or oldest first, optionally excluding the current day.
 - Per-entity summary (total, average, duty cycle), hour axis, now marker, tooltips, `on_above`, `invert`,
   time zone / DST aware, visual editor, ES / EN / PT.
+- **Range mode**: one entity split into named states, each in its own color.
+- **Minimum duration** filter to hide short blips.
 
 ## Installation
 **Marketplace / HACS (recommended)**: click the button above, or search for *Status Timeline Card*
@@ -37,7 +39,7 @@ Based on the idea of [schedule-timeline-card](https://github.com/andregoncalvesp
 
 **Custom repository** (until the card is listed in the store): HACS → ⋮ → Custom repositories → `https://github.com/Gaudi111/status-timeline-card`, category **Dashboard** → download → Ctrl+F5.
 
-**Manual**: copy `status-timeline-card.js` to `/config/www/` and add `/local/status-timeline-card.js?v=2026.11.2` as a JavaScript module resource (change `?v=` on each update).
+**Manual**: copy `status-timeline-card.js` to `/config/www/` and add `/local/status-timeline-card.js?v=2026.12` as a JavaScript module resource (change `?v=` on each update).
 
 
 ## Usage
@@ -83,6 +85,43 @@ While an entity is ON, its total for the current day keeps increasing. `running_
 | `box` (default) | Total inside a rounded box in the entity color |
 | `badge` | Small `ON` pill left of the total |
 | `none` | No indicator |
+
+
+## Range mode
+
+Set `display_mode: range` to split a single entity into named states. Each state uses a numeric range, a list of text states, or both:
+
+```yaml
+type: custom:status-timeline-card
+entity: sensor.fridge_power
+display_mode: range
+min_duration: 60
+states:
+  - name: Idle
+    lt: 5
+    color: "#9e9e9e"
+  - name: Running
+    gte: 5
+    lte: 150
+    color: "#2196f3"
+  - name: Defrost
+    gt: 150
+    lte: 260
+    color: "#ff5722"
+outside_name: Fault
+```
+
+| Key | Meaning |
+|---|---|
+| `gt` / `gte` | Lower limit: `>` or `≥` (use one, or neither for no lower limit). |
+| `lt` / `lte` | Upper limit: `<` or `≤` (use one, or neither for no upper limit). |
+| `match` | Text states for this state, e.g. `[heating, preheating]` (case-insensitive). |
+| `name` / `color` | Label and CSS color. |
+
+- Ranges must not overlap. A boundary value can belong to only one state, so `lte: 50` followed by `gte: 50` is rejected; use `lte: 50` and `gt: 50`.
+- Values that match no state are shown as **Outside range** (`outside_name`, `outside_color`). Unavailable periods stay hatched.
+- The visual editor has 4 state slots. More states can be added in YAML and are kept when you edit in the visual editor.
+- Range mode takes one entity. The total and duty cycle columns are not shown; hover over a bar for the time per state, and see the summary footer for totals.
 
 ## Duty cycle
 `duty cycle = on-time / considered time`
@@ -135,6 +174,13 @@ While an entity is ON, its total for the current day keeps increasing. `running_
 | `refresh_interval` | `300` | History reload seconds. |
 | `time_zone` | `auto` | `auto`, `server`, `local`. |
 | `off_color` / `unavailable_color` | theme | Bar background / hatch color (see *Colors*). |
+| display_mode | on_off | on_off or range. |
+| states | – | Range mode states (see Range mode). |
+| min_duration | 0 | Seconds. Shorter changes are merged into the neighbouring state (unavailable periods are never merged). Works in both modes. |
+| show_legend | true | Legend with the state colors (range mode). |
+| outside_name | Outside range | Name of the state for values that match no state. |
+| outside_color | theme | Color of the Outside range state. |
+
 
 ### Per entity
 | Option | Description |
