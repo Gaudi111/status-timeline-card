@@ -7,6 +7,23 @@ Versioning scheme:
 GitHub releases use the same number (HACS / Marketplace read them).
 Releases up to `2026.10.6` used `YYYY.MM.S` from the first release of the month and are kept unchanged.
 
+## 2026.12
+
+### Added
+- **Range mode** (`display_mode: range`): one entity split into named states, each drawn in its own color.
+  - Numeric states use explicit limits: `gt` (>) or `gte` (≥), and/or `lt` (<) or `lte` (≤). Either side can be left open.
+  - Text states use `match: [heating, preheating]` (case-insensitive). Numeric and text states can be mixed in one card.
+  - Any number of states in YAML; the visual editor has 4 slots, and states 5 and later are kept when you edit there.
+  - Values that match no state are shown as **Outside range** (`outside_name`, `outside_color`). Unavailable periods stay hatched.
+  - Overlapping ranges, including a boundary shared by `≤` and `≥`, and text matched by two states are rejected with a message naming both states.
+  - Legend (`show_legend`, default `true`). The state chip shows the current state in its color and how long it has been in it.
+  - Bar tooltip shows time per state for that day. The summary footer shows the total per state over the displayed days (average per day on hover).
+  - Total and duty cycle columns are not shown in range mode. Range mode takes a single entity.
+- **`min_duration`** (seconds, default `0`, both modes): changes shorter than this are merged into the previous state (or the next one if there is no previous). Unavailable periods are never merged, and the current, still-running period is always kept.
+
+### Changed
+- In on/off mode, `min_duration` also affects totals and duty cycle when set. With the default `0`, existing cards behave exactly as before.
+
 ## 2026.11.2
 ### Added
 - **ON / OFF duration in the state chip**: the status badge shows how long the entity has been in its current
