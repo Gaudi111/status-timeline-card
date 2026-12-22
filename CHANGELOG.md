@@ -10,19 +10,22 @@ Releases up to `2026.10.6` used `YYYY.MM.S` from the first release of the month 
 ## 2026.12
 
 ### Added
-- **Range mode** (`display_mode: range`): one entity split into named states, each drawn in its own color.
-  - Numeric states use explicit limits: `gt` (>) or `gte` (≥), and/or `lt` (<) or `lte` (≤). Either side can be left open.
-  - Text states use `match: [heating, preheating]` (case-insensitive). Numeric and text states can be mixed in one card.
-  - Any number of states in YAML; the visual editor has 4 slots, and states 5 and later are kept when you edit there.
-  - Values that match no state are shown as **Outside range** (`outside_name`, `outside_color`). Unavailable periods stay hatched.
-  - Overlapping ranges, including a boundary shared by `≤` and `≥`, and text matched by two states are rejected with a message naming both states.
-  - Legend (`show_legend`, default `true`). The state chip shows the current state in its color and how long it has been in it.
-  - Bar tooltip shows time per state for that day. The summary footer shows the total per state over the displayed days (average per day on hover).
-  - Total and duty cycle columns are not shown in range mode. Range mode takes a single entity.
-- **`min_duration`** (seconds, default `0`, both modes): changes shorter than this are merged into the previous state (or the next one if there is no previous). Unavailable periods are never merged, and the current, still-running period is always kept.
+- **Display mode per entity** (`display_mode`): `on_off`, `single_range` or `multi_range`. Modes can be mixed on one card.
+- **Single range** (numeric): `threshold`, `threshold_op` (`>` default, or `>=`) and `on_when` (`above` default, or `below`). Duty cycle counts ON time.
+- **Multiple ranges** (numeric): a *below* status, 1–4 adjacent ranges, and an *above* status.
+  - Only range 1 has a `min`. Each later range starts where the previous one ends, and the value at a limit goes to the other side of the operator chosen, so there are no gaps or overlaps.
+  - Operators `<` / `<=` per limit. Gaps, empty ranges and more than 4 ranges are rejected with a clear message.
+  - Each row has a status (`ON`, `OFF` or any text) and a color. Rows with the same status (case-insensitive) share one color (the first one defined), one legend entry and one total.
+  - Optional duty cycle: `duty_states` lists the statuses counted as ON for total, duty cycle and the running indicator. Without it, the entity has no total or duty cycle.
+  - Legend (`show_legend`), status chip with time in the current status, per-status bar tooltip and summary totals.
+  - Colors accept CSS colors or Home Assistant theme color names (`red`, `primary`, …) from the visual editor's color selector.
+- **`min_duration`** (seconds, per entity or card-wide, default `0`): changes shorter than this are merged into the neighbouring state. Unavailable periods are never merged, and the current period is always kept.
+- **Visual editor**: the entity section shows only the fields for the selected mode. Multiple ranges have a *Number of ranges* selector (1–4) and labels that show each row's limits (e.g. *Range 2: 150 < x … max*). Same-status adjacent rows show an info note.
 
 ### Changed
-- In on/off mode, `min_duration` also affects totals and duty cycle when set. With the default `0`, existing cards behave exactly as before.
+- `on_above` / `invert` keep working and are treated as Single range. The visual editor saves them as `threshold` / `on_when`.
+- `on_above` is no longer in *Defaults for all entities* in the visual editor (it is set per entity under Single range); it is still accepted in YAML.
+- Text states are only mapped in ON/OFF mode; range modes are numeric (non-numeric states are shown as unavailable).
 
 ## 2026.11.2
 ### Added
