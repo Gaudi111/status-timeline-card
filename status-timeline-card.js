@@ -3,9 +3,11 @@
  * Daily on/off timelines for up to 3 entities (grouped bars), configurable
  * logical day (e.g. 04:00 -> 04:00), up to 10 days, total on-time and duty
  * cycle per bar, per-entity colors, OFF-state mapping and in-bar duration labels.
- * Display mode per entity: On/Off (state mapping), Single range (one numeric
- * threshold) or Multiple ranges (up to 4 adjacent numeric ranges plus below /
- * above, each mapped to a status with its own color).
+ * Card modes:
+ *  - timeline    : up to 3 entities, each ON/OFF by state mapping or by a single
+ *                  numeric threshold (Single range); total and duty cycle per bar.
+ *  - multi_range : one numeric entity split into below / up to 4 adjacent ranges /
+ *                  above, each mapped to a status with its own color.
  *
  * Versioning: YYYY.MM for the first release of a month, YYYY.MM.S for later
  * releases in the same month (see CHANGELOG.md).
@@ -14,7 +16,7 @@
  * https://github.com/andregoncalvespires/schedule-timeline-card
  */
 
-const CARD_VERSION = "2026.12";
+const CARD_VERSION = "2026.12.1";
 const CARD_TAG = "status-timeline-card";
 const EDITOR_TAG = "status-timeline-card-editor";
 const DAY_MS = 86400000;
@@ -28,6 +30,8 @@ const DEFAULT_ON_STATES = ["on", "open", "home", "playing", "heat", "cool", "hea
 const DUTY_BASES = ["elapsed", "window", "available"];
 const RUNNING_INDICATORS = ["box", "badge", "none"];
 const DISPLAY_MODES = ["on_off", "single_range", "multi_range"];
+const CARD_MODES = ["timeline", "multi_range"];
+const MULTI_KEYS = ["below", "ranges", "above", "duty_states"];
 const MAX_RANGES = 4;
 const RANGE_OPS = ["<", "<="];
 const RANGE_PALETTE = ["#2196f3", "#ff9800", "#4caf50", "#e91e63", "#9c27b0", "#00bcd4"];
@@ -37,6 +41,7 @@ const UI_COLORS = ["primary", "accent", "red", "pink", "purple", "deep-purple", 
   "light-grey", "grey", "dark-grey", "blue-grey", "black", "white", "disabled"];
 
 const DEFAULTS = {
+  mode: "timeline",
   days: 7,
   include_today: true,
   day_start: "00:00",
@@ -566,6 +571,60 @@ function prepareEntityMode(e, i, c) {
   return e;
 }
 
+/**
+ * Card mode: explicit `mode`, otherwise multi_range when an entity (or the card default)
+ * uses display_mode: multi_range (2026.12 configs), otherwise timeline.
+ */
+function resolveCardMode(config, ents) {
+  const m = config.mode;
+  if (m !== undefined && m !== null && m !== "") {
+    if (!CARD_MODES.includes(m)) throw new Error(`Invalid mode "${m}". Use one of: ${CARD_MODES.join(", ")}.`);
+    return m;
+  }
+  return ents.some((e) => e.display_mode === "multi_range") ? "multi_range" : "timeline";
+}
+
+/** Validates and resolves a card config (used by the card and by the editor's validation). */
+function resolveConfig(config) {
+  if (!config) throw new Error("Invalid configuration");
+  const c = { ...DEFAULTS, ...config };
+  c._entities = normalizeEntities(c);
+  if (!c._entities.length) throw new Error("Please define at least one entity (entity or entities)");
+  if (Array.isArray(config.entities) && config.entities.length > MAX_ENTITIES)
+    console.warn(`${CARD_TAG}: only the first ${MAX_ENTITIES} entities are shown`);
+  c.days = Math.min(MAX_DAYS, Math.max(1, parseInt(c.days, 10) || DEFAULTS.days));
+  const win = validateWindow(c.day_start, c.day_end, c.partial_day);
+  c._startMin = win.startMin; c._endMin = win.endMin; c._lenMin = win.lenMin;
+  if (!DUTY_BASES.includes(c.duty_cycle_basis))
+    throw new Error(`Invalid duty_cycle_basis "${c.duty_cycle_basis}". Use one of: ${DUTY_BASES.join(", ")}.`);
+  if (!RUNNING_INDICATORS.includes(c.running_indicator))
+    throw new Error(`Invalid running_indicator "${c.running_indicator}". Use one of: ${RUNNING_INDICATORS.join(", ")}.`);
+  c.duty_cycle_decimals = Math.min(2, Math.max(0, parseInt(c.duty_cycle_decimals, 10) || 0));
+  c.refresh_interval = Math.max(30, Number(c.refresh_interval) || DEFAULTS.refresh_interval);
+  c._mode = resolveCardMode(config, c._entities);
+  if (c._mode === "multi_range") {
+    if (c._entities.length > 1)
+      throw new Error("mode: multi_range shows a single entity. Remove the other entities, or use mode: timeline (up to 3 ON/OFF entities).");
+    const e = c._entities[0];
+    for (const k of MULTI_KEYS) if (config[k] !== undefined) e[k] = config[k];   // card-level keys win
+    e.display_mode = "multi_range";
+  } else {
+    c._entities.forEach((e, i) => {
+      if (e.display_mode === "multi_range")
+        throw new Error(`Entity ${i + 1} (${e.entity}): Multiple ranges is a card mode. Set mode: multi_range on the card (single entity).`);
+    });
+  }
+  const autoH = c._mode === "multi_range" ? 24 : c._entities.length === 1 ? 18 : 14;
+  c.row_height = Math.min(48, Math.max(8, Number(c.row_height) || autoH));
+  c._offColor = colorOr(c.off_color, DEFAULT_OFF_COLOR, "off_color");
+  c._unavColor = colorOr(c.unavailable_color, DEFAULT_UNAV_COLOR, "unavailable_color");
+  c._entities.forEach((e, i) => prepareEntityMode(e, i, c));
+  // Total / duty columns exist when at least one entity has a duty cycle
+  c._anyDuty = c._entities.some((e) => !e._bands || e._dutyKeys.length > 0);
+  c._anyMulti = c._entities.some((e) => !!e._bands);
+  return c;
+}
+
 /** Returns a list of invalid color options (used by the visual editor). */
 function invalidColors(cfg) {
   const bad = [];
@@ -573,6 +632,8 @@ function invalidColors(cfg) {
   check(cfg.on_color, "on_color");
   check(cfg.off_color, "off_color");
   check(cfg.unavailable_color, "unavailable_color");
+  const cardRows = [["below", cfg.below], ...(Array.isArray(cfg.ranges) ? cfg.ranges : []).map((r, k) => [`range ${k + 1}`, r]), ["above", cfg.above]];
+  for (const [w, r] of cardRows) if (r && typeof r === "object") check(resolveStatusColor(r.color) ?? undefined, `${w} color`);
   const raw = Array.isArray(cfg.entities) ? cfg.entities : [];
   raw.forEach((e, i) => {
     if (!e || typeof e !== "object") return;
@@ -609,30 +670,7 @@ class StatusTimelineCard extends HTMLElement {
   }
 
   setConfig(config) {
-    if (!config) throw new Error("Invalid configuration");
-    const c = { ...DEFAULTS, ...config };
-    c._entities = normalizeEntities(c);
-    if (!c._entities.length) throw new Error("Please define at least one entity (entity or entities)");
-    if (Array.isArray(config.entities) && config.entities.length > MAX_ENTITIES)
-      console.warn(`${CARD_TAG}: only the first ${MAX_ENTITIES} entities are shown`);
-    c.days = Math.min(MAX_DAYS, Math.max(1, parseInt(c.days, 10) || DEFAULTS.days));
-    const win = validateWindow(c.day_start, c.day_end, c.partial_day);
-    c._startMin = win.startMin; c._endMin = win.endMin; c._lenMin = win.lenMin;
-    if (!DUTY_BASES.includes(c.duty_cycle_basis))
-      throw new Error(`Invalid duty_cycle_basis "${c.duty_cycle_basis}". Use one of: ${DUTY_BASES.join(", ")}.`);
-    if (!RUNNING_INDICATORS.includes(c.running_indicator))
-      throw new Error(`Invalid running_indicator "${c.running_indicator}". Use one of: ${RUNNING_INDICATORS.join(", ")}.`);
-    c.duty_cycle_decimals = Math.min(2, Math.max(0, parseInt(c.duty_cycle_decimals, 10) || 0));
-    c.refresh_interval = Math.max(30, Number(c.refresh_interval) || DEFAULTS.refresh_interval);
-    const autoH = c._entities.length === 1 ? 18 : 14;
-    c.row_height = Math.min(48, Math.max(8, Number(c.row_height) || autoH));
-    c._offColor = colorOr(c.off_color, DEFAULT_OFF_COLOR, "off_color");
-    c._unavColor = colorOr(c.unavailable_color, DEFAULT_UNAV_COLOR, "unavailable_color");
-    c._entities.forEach((e, i) => prepareEntityMode(e, i, c));
-    // Total / duty columns exist when at least one entity has a duty cycle (On/Off, Single range,
-    // or Multiple ranges with duty_states).
-    c._anyDuty = c._entities.some((e) => !e._bands || e._dutyKeys.length > 0);
-    c._anyMulti = c._entities.some((e) => !!e._bands);
+    const c = resolveConfig(config);
 
     const ids = c._entities.map((e) => e.entity).join("|");
     if (!this._config || this._ids !== ids) { this._history = null; this._fetchedFrom = Infinity; }
@@ -1144,147 +1182,147 @@ class StatusTimelineCard extends HTMLElement {
 /* ------------------------------------------------------------------ */
 
 const E_FIELDS = ["entity", "name", "color", "icon", "show_value", "show_on_duration", "show_off_duration", "min_duration"];
-const R_FIELDS = ["min", "min_op", "max", "max_op", "status", "color"];
 const _has = (v) => v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && !v.length);
-const OP_OPTIONS = [{ value: "<", label: "<" }, { value: "<=", label: "≤" }];
+const _clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+const DEFAULT_MULTI = {
+  below: { status: "Low" },
+  ranges: [{ min: 0, max: 100, status: "Normal" }],
+  above: { status: "High" },
+};
 
 function _entList(cfg) {
   const raw = Array.isArray(cfg.entities) ? cfg.entities : cfg.entity ? [cfg.entity] : [];
   return raw.slice(0, MAX_ENTITIES).map((e) => (typeof e === "string" ? { entity: e } : { ...(e || {}) }));
 }
-/** Display mode as the card resolves it (explicit, card default, or legacy on_above -> single_range). */
+/** Card mode as the card resolves it (explicit mode, or a 2026.12 entity with display_mode: multi_range). */
+function cardMode(cfg) {
+  if (CARD_MODES.includes(cfg.mode)) return cfg.mode;
+  return _entList(cfg).some((e) => (e.display_mode ?? cfg.display_mode) === "multi_range") ? "multi_range" : "timeline";
+}
+/** Timeline entity mode: explicit on_off / single_range, or legacy on_above -> single_range. */
 function inferMode(e, cfg) {
   const m = e.display_mode ?? cfg.display_mode;
-  if (DISPLAY_MODES.includes(m)) return m;
+  if (m === "on_off" || m === "single_range") return m;
   return _has(e.threshold) || _has(e.on_above ?? cfg.on_above) ? "single_range" : "on_off";
 }
+/** Range settings: card level first, then entity 1 (2026.12 layout), then defaults. */
+function multiSource(cfg) {
+  const e = _entList(cfg)[0] || {};
+  const out = {};
+  for (const k of MULTI_KEYS) {
+    const v = cfg[k] !== undefined ? cfg[k] : e[k];
+    if (v !== undefined) out[k] = _clone(v);
+  }
+  if (!Array.isArray(out.ranges) || !out.ranges.length) Object.assign(out, _clone(DEFAULT_MULTI));
+  out.ranges = out.ranges.slice(0, MAX_RANGES).map((r) => (r && typeof r === "object" ? r : {}));
+  return out;
+}
 /** Unique statuses (first spelling wins), in row order: below, ranges, above. */
-function multiStatuses(e) {
+function multiStatuses(m) {
   const out = [];
   const add = (r, fb) => {
     const n = String((r && r.status) ?? "").trim() || fb;
     if (!out.some((x) => x.toLowerCase() === n.toLowerCase())) out.push(n);
   };
-  const ranges = Array.isArray(e.ranges) ? e.ranges.slice(0, MAX_RANGES) : [];
-  add(e.below, "Below range");
-  ranges.forEach((r, k) => add(r, `Range ${k + 1}`));
-  add(e.above, "Above range");
+  add(m.below, "Below range");
+  (m.ranges || []).forEach((r, k) => add(r, `Range ${k + 1}`));
+  add(m.above, "Above range");
   return out;
 }
 
 function toFormData(cfg) {
   const d = { ...cfg };
+  const mode = cardMode(cfg);
+  d.mode = mode;
   const ents = _entList(cfg);
   delete d.entities; delete d.entity;
+  for (const k of MULTI_KEYS) delete d[k];          // edited in the range table, not in ha-form
   for (let i = 0; i < MAX_ENTITIES; i++) {
     const e = ents[i] || {};
     const p = `e${i + 1}_`;
     const set = (k, v) => { if (v !== undefined && v !== null) d[p + k] = v; };
     for (const f of E_FIELDS) set(f, e[f]);
-    if (!e.entity) continue;
-    const mode = inferMode(e, cfg);
-    set("display_mode", mode);
+    if (!e.entity || mode !== "timeline") continue;
+    const em = inferMode(e, cfg);
+    set("display_mode", em);
     set("on_states", e.on_states); set("off_states", e.off_states); set("invert", e.invert);
-    if (mode === "single_range") {
+    if (em === "single_range") {
       const t = _has(e.threshold) ? e.threshold : e.on_above ?? cfg.on_above;
       if (_has(t)) set("threshold", Number(t));
       set("threshold_op", e.threshold_op ?? ">");
       set("on_when", _has(e.on_when) ? String(e.on_when).toLowerCase() : (e.invert ?? cfg.invert) ? "below" : "above");
     }
-    const ranges = Array.isArray(e.ranges) ? e.ranges.slice(0, MAX_RANGES) : [];
-    set("range_count", String(Math.max(1, ranges.length)));
-    ranges.forEach((r, k) => { if (r && typeof r === "object") for (const f of R_FIELDS) set(`r${k + 1}_${f}`, r[f]); });
-    set("r1_min_op", ranges[0]?.min_op ?? "<=");
-    for (let k = 1; k <= MAX_RANGES; k++) if (d[`${p}r${k}_max_op`] === undefined) d[`${p}r${k}_max_op`] = "<";
-    if (e.below && typeof e.below === "object") { set("below_status", e.below.status); set("below_color", e.below.color); }
-    if (e.above && typeof e.above === "object") { set("above_status", e.above.status); set("above_color", e.above.color); }
-    set("duty_states", e.duty_states);
   }
   return d;
 }
 
-function fromFormData(d) {
+/** ha-form data -> YAML config. Range settings come from `prev` (they are edited in the range table). */
+function fromFormData(d, prev = {}) {
   const cfg = {};
   for (const [k, v] of Object.entries(d)) {
-    if (/^e\d_/.test(k) || v === undefined || v === "") continue;
+    if (/^e\d_/.test(k) || MULTI_KEYS.includes(k) || k === "display_mode" || v === undefined || v === "") continue;
     if (k in DEFAULTS && JSON.stringify(v) === JSON.stringify(DEFAULTS[k])) continue; // keep YAML clean
     cfg[k] = v;
   }
+  const mode = CARD_MODES.includes(d.mode) ? d.mode : "timeline";
   const ents = [];
-  for (let i = 1; i <= MAX_ENTITIES; i++) {
+  for (let i = 1; i <= (mode === "multi_range" ? 1 : MAX_ENTITIES); i++) {
     const p = `e${i}_`;
     const g = (k) => d[p + k];
     const e = {};
     for (const f of E_FIELDS) if (_has(g(f))) e[f] = g(f);
-    if (e.show_value === true) delete e.show_value; // default, keep YAML clean
+    if (e.show_value === true) delete e.show_value;
     if (!e.entity) continue;
-    const mode = DISPLAY_MODES.includes(g("display_mode")) ? g("display_mode") : "on_off";
-    // display_mode is written unless it is on_off and nothing would make the card infer another mode
-    if (mode !== "on_off" || _has(cfg.display_mode) || _has(cfg.on_above)) e.display_mode = mode;
-    if (mode === "on_off") {
-      if (_has(g("on_states"))) e.on_states = g("on_states");
-      if (_has(g("off_states"))) e.off_states = g("off_states");
-      if (g("invert") === true) e.invert = true;
-    } else if (mode === "single_range") {
-      if (_has(g("threshold"))) e.threshold = Number(g("threshold"));
-      if (g("threshold_op") === ">=") e.threshold_op = ">=";
-      if (g("on_when") === "below") e.on_when = "below";
-    } else {
-      const n = Math.min(MAX_RANGES, Math.max(1, parseInt(g("range_count"), 10) || 1));
-      const st = (s, c) => { const o = {}; if (_has(s)) o.status = s; if (_has(c)) o.color = c; return Object.keys(o).length ? o : null; };
-      const below = st(g("below_status"), g("below_color"));
-      if (below) e.below = below;
-      e.ranges = [];
-      for (let k = 1; k <= n; k++) {
-        const r = {};
-        const q = (f) => g(`r${k}_${f}`);
-        if (k === 1) {
-          if (_has(q("min"))) r.min = Number(q("min"));
-          if (q("min_op") === "<") r.min_op = "<";
-        }
-        if (_has(q("max"))) r.max = Number(q("max"));
-        if (q("max_op") === "<=") r.max_op = "<=";
-        if (_has(q("status"))) r.status = q("status");
-        if (_has(q("color"))) r.color = q("color");
-        e.ranges.push(r);
+    if (mode === "timeline") {
+      const em = g("display_mode") === "single_range" ? "single_range" : "on_off";
+      if (em === "single_range" || _has(cfg.on_above)) e.display_mode = em;
+      if (em === "on_off") {
+        if (_has(g("on_states"))) e.on_states = g("on_states");
+        if (_has(g("off_states"))) e.off_states = g("off_states");
+        if (g("invert") === true) e.invert = true;
+      } else {
+        if (_has(g("threshold"))) e.threshold = Number(g("threshold"));
+        if (g("threshold_op") === ">=") e.threshold_op = ">=";
+        if (g("on_when") === "below") e.on_when = "below";
       }
-      const above = st(g("above_status"), g("above_color"));
-      if (above) e.above = above;
-      // keep only duty statuses that still exist
-      const known = multiStatuses(e).map((x) => x.toLowerCase());
-      const duty = (Array.isArray(g("duty_states")) ? g("duty_states") : []).filter((x) => known.includes(String(x).toLowerCase()));
-      if (duty.length) e.duty_states = duty;
     }
     ents.push(e);
   }
   const out = { type: cfg.type, entities: ents };
   for (const [k, v] of Object.entries(cfg)) if (k !== "type") out[k] = v;
+  // Range settings live at card level; kept in timeline mode too (ignored there) so switching back restores them.
+  const hasPrevMulti = MULTI_KEYS.some((k) => prev[k] !== undefined) ||
+    _entList(prev).some((e) => MULTI_KEYS.some((k) => e[k] !== undefined));
+  if (mode === "multi_range" || hasPrevMulti) {
+    const m = multiSource(prev);
+    for (const k of MULTI_KEYS) if (_has(m[k])) out[k] = m[k];
+  }
   return out;
 }
 
-const _fmtN = (v) => (_has(v) && Number.isFinite(Number(v)) ? String(Number(v)) : "?");
-const _flip = (o) => (o === "<=" ? "<" : "≤");   // complement: value at the limit belongs to the other side
-
-/** Entity section; its fields depend on the entity's display mode. `labels` receives dynamic labels. */
-function entitySection(i, e, cfg, labels) {
+/** Entity section for ha-form. Timeline: ON/OFF or Single range. Multiple ranges: entity basics only. */
+function entitySection(i, e, cfg, labels, mode) {
   const p = `e${i}_`;
   e = e || {};
-  const mode = e.entity ? inferMode(e, cfg) : "on_off";
   const schema = [
     { name: `${p}entity`, required: i === 1, selector: { entity: {} } },
     { type: "grid", name: "", flatten: true, schema: [
       { name: `${p}name`, selector: { text: {} } },
       { name: `${p}icon`, selector: { icon: {} } },
     ] },
-    { type: "grid", name: "", flatten: true, schema: [
-      { name: `${p}display_mode`, selector: { select: { mode: "dropdown", options: [
-        { value: "on_off", label: "ON / OFF" },
-        { value: "single_range", label: "Single range" },
-        { value: "multi_range", label: "Multiple ranges" }] } } },
-      { name: `${p}min_duration`, selector: { number: { min: 0, max: 86400, step: 1, mode: "box", unit_of_measurement: "s" } } },
-    ] },
   ];
-  if (mode === "on_off") {
+  if (mode === "multi_range") {
+    schema.push({ name: `${p}min_duration`, selector: { number: { min: 0, max: 86400, step: 1, mode: "box", unit_of_measurement: "s" } } });
+    return { type: "expandable", name: "", flatten: true, expanded: true, title: "Entity", schema };
+  }
+  const em = e.entity ? inferMode(e, cfg) : "on_off";
+  schema.push({ type: "grid", name: "", flatten: true, schema: [
+    { name: `${p}display_mode`, selector: { select: { mode: "dropdown", options: [
+      { value: "on_off", label: "ON / OFF (state mapping)" },
+      { value: "single_range", label: "Single range (threshold)" }] } } },
+    { name: `${p}min_duration`, selector: { number: { min: 0, max: 86400, step: 1, mode: "box", unit_of_measurement: "s" } } },
+  ] });
+  if (em === "on_off") {
     schema.push(
       { name: `${p}on_states`, selector: { select: { multiple: true, custom_value: true, options: DEFAULT_ON_STATES } } },
       { name: `${p}off_states`, selector: { select: { multiple: true, custom_value: true, options: ["unavailable", "unknown"] } } },
@@ -1292,8 +1330,7 @@ function entitySection(i, e, cfg, labels) {
         { name: `${p}color`, selector: { text: {} } },
         { name: `${p}invert`, selector: { boolean: {} } },
       ] });
-    labels[`${p}color`] = "ON color (CSS, e.g. #2196f3)";
-  } else if (mode === "single_range") {
+  } else {
     schema.push(
       { type: "grid", name: "", flatten: true, schema: [
         { name: `${p}threshold_op`, selector: { select: { mode: "dropdown", options: [
@@ -1303,59 +1340,24 @@ function entitySection(i, e, cfg, labels) {
           { value: "above", label: "Above ⇒ ON (below ⇒ OFF)" }, { value: "below", label: "Below ⇒ ON (above ⇒ OFF)" }] } } },
       ] },
       { name: `${p}color`, selector: { text: {} } });
-    labels[`${p}color`] = "ON color (CSS, e.g. #2196f3)";
-  } else {
-    const ranges = Array.isArray(e.ranges) ? e.ranges.slice(0, MAX_RANGES) : [];
-    const n = Math.max(1, ranges.length);
-    schema.push({ name: `${p}range_count`, selector: { select: { mode: "dropdown", options:
-      Array.from({ length: MAX_RANGES }, (_, k) => ({ value: String(k + 1), label: `${k + 1} range${k ? "s" : ""}` })) } } });
-    const r1 = ranges[0] || {};
-    labels[`${p}below_status`] = `Below: x ${_flip(r1.min_op ?? "<=")} ${_fmtN(r1.min)} ⇒ status`;
-    schema.push({ type: "grid", name: "", flatten: true, schema: [
-      { name: `${p}below_status`, selector: { text: {} } },
-      { name: `${p}below_color`, selector: { ui_color: {} } },
-    ] });
-    let prevMax = r1.min, prevOp = r1.min_op ?? "<=";
-    for (let k = 1; k <= n; k++) {
-      const r = ranges[k - 1] || {};
-      const q = `${p}r${k}_`;
-      const row = [];
-      if (k === 1) {
-        row.push({ name: `${q}min`, selector: { number: { mode: "box", step: "any" } } },
-          { name: `${q}min_op`, selector: { select: { mode: "dropdown", options: OP_OPTIONS } } });
-        labels[`${q}min`] = "Range 1 min"; labels[`${q}min_op`] = "min … x";
-      }
-      row.push({ name: `${q}max_op`, selector: { select: { mode: "dropdown", options: OP_OPTIONS } } },
-        { name: `${q}max`, selector: { number: { mode: "box", step: "any" } } },
-        { name: `${q}status`, selector: { text: {} } },
-        { name: `${q}color`, selector: { ui_color: {} } });
-      labels[`${q}max_op`] = k === 1 ? "x … max" : `Range ${k}: ${_fmtN(prevMax)} ${prevOp} x … max`;
-      labels[`${q}max`] = `Range ${k} max`;
-      labels[`${q}status`] = `Range ${k} ⇒ status`;
-      labels[`${q}color`] = `Range ${k} color`;
-      schema.push({ type: "grid", name: "", flatten: true, schema: row });
-      prevMax = r.max; prevOp = (r.max_op ?? "<") === "<=" ? "<" : "≤";
-    }
-    labels[`${p}above_status`] = `Above: x ${prevOp === "<" ? ">" : "≥"} ${_fmtN(prevMax)} ⇒ status`;
-    schema.push({ type: "grid", name: "", flatten: true, schema: [
-      { name: `${p}above_status`, selector: { text: {} } },
-      { name: `${p}above_color`, selector: { ui_color: {} } },
-    ] });
-    schema.push({ name: `${p}duty_states`, selector: { select: { multiple: true, options: multiStatuses(e) } } });
-    labels[`${p}below_color`] = "Color"; labels[`${p}above_color`] = "Color";
   }
-  return {
-    type: "expandable", name: "", flatten: true, expanded: i === 1,
-    title: `Entity ${i}${i > 1 ? " (optional)" : ""}`, schema,
-  };
+  labels[`${p}color`] = "ON color (CSS, e.g. #2196f3)";
+  return { type: "expandable", name: "", flatten: true, expanded: i === 1, title: `Entity ${i}${i > 1 ? " (optional)" : ""}`, schema };
 }
 
-/** Full editor schema, rebuilt whenever the config changes (fields follow each entity's mode). */
-function buildSchema(cfg, labels = {}) {
+/** Editor schemas: `top` (title, mode, entities) and `bottom` (general settings); the range table sits between. */
+function buildSchemas(cfg, labels = {}) {
+  const mode = cardMode(cfg || {});
   const ents = _entList(cfg || {});
-  return [
+  const top = [
     { name: "title", selector: { text: {} } },
-    entitySection(1, ents[0], cfg, labels), entitySection(2, ents[1], cfg, labels), entitySection(3, ents[2], cfg, labels),
+    { name: "mode", selector: { select: { mode: "dropdown", options: [
+      { value: "timeline", label: "Timeline – up to 3 ON/OFF entities" },
+      { value: "multi_range", label: "Multiple ranges – 1 numeric entity" }] } } },
+  ];
+  if (mode === "multi_range") top.push(entitySection(1, ents[0], cfg, labels, mode));
+  else for (let i = 1; i <= MAX_ENTITIES; i++) top.push(entitySection(i, ents[i - 1], cfg, labels, mode));
+  const bottom = [
     { type: "grid", name: "", flatten: true, schema: [
       { name: "day_start", selector: { time: {} } },
       { name: "day_end", selector: { time: {} } },
@@ -1415,10 +1417,12 @@ function buildSchema(cfg, labels = {}) {
         { value: "local", label: "Browser time zone" }] } } },
     ] },
   ];
+  return { top, bottom };
 }
+function buildSchema(cfg, labels = {}) { const s = buildSchemas(cfg, labels); return [...s.top, ...s.bottom]; }
 
 const LABELS = {
-  title: "Title", day_start: "Day start", day_end: "Day end (≤ start = next day)",
+  title: "Title", mode: "Card mode", day_start: "Day start", day_end: "Day end (≤ start = next day)",
   partial_day: "Partial day (end later than start, same day)", days: "Days (1–10)",
   include_today: "Include current day", order: "Order", show_state: "Show current state",
   state_display: "Current state text", show_value: "Show value for numeric entities",
@@ -1437,44 +1441,286 @@ const LABELS = {
   entity: "Entity", name: "Name", icon: "Icon", color: "Color (CSS, e.g. #2196f3)",
   display_mode: "Display mode", min_duration: "Min. duration (s, shorter changes are merged)",
   threshold_op: "Condition", threshold: "Threshold", on_when: "Status",
-  range_count: "Number of ranges", duty_states: "Duty cycle: statuses counted as ON (empty = no duty cycle)",
 };
 
+const RT_STYLE = `
+.stc-rt { margin: 4px 0 16px; padding: 12px; border: 1px solid var(--divider-color, #ddd); border-radius: 12px; }
+.stc-rt .hd { font-size: 15px; font-weight: 500; margin: 0 0 4px; }
+.stc-rt .sub { font-size: 12px; color: var(--secondary-text-color); margin: 0 0 8px; }
+.stc-rt .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 0;
+  border-bottom: 1px dashed var(--divider-color, #ddd); }
+.stc-rt .tag { min-width: 64px; font-size: 12px; font-weight: 500; color: var(--secondary-text-color); }
+.stc-rt input, .stc-rt select { font: inherit; font-size: 14px; color: var(--primary-text-color);
+  background: var(--card-background-color, var(--primary-background-color, #fff));
+  border: 1px solid var(--divider-color, #ccc); border-radius: 6px; padding: 5px 6px; box-sizing: border-box; min-width: 0; }
+.stc-rt input[type=number] { width: 86px; }
+.stc-rt input[type=text] { width: 130px; }
+.stc-rt input[type=color] { width: 38px; height: 32px; padding: 2px; cursor: pointer; }
+.stc-rt input[type=color]:disabled { opacity: .45; cursor: not-allowed; }
+.stc-rt input:focus-visible, .stc-rt select:focus-visible, .stc-rt button:focus-visible {
+  outline: 2px solid var(--primary-color, #03a9f4); outline-offset: 1px; }
+.stc-rt .x { font-weight: 600; padding: 0 2px; }
+.stc-rt .auto { font-size: 13px; padding: 5px 8px; border-radius: 6px; white-space: nowrap;
+  background: var(--secondary-background-color, rgba(127,127,127,.12)); font-variant-numeric: tabular-nums; }
+.stc-rt .arr { color: var(--secondary-text-color); font-weight: 600; }
+.stc-rt button { font: inherit; font-size: 13px; cursor: pointer; border-radius: 6px; padding: 5px 12px;
+  border: 1px solid var(--divider-color, #ccc); background: transparent; color: var(--primary-color, #03a9f4); }
+.stc-rt button:disabled { opacity: .45; cursor: not-allowed; }
+.stc-rt button.rm { color: var(--error-color, #db4437); padding: 4px 9px; }
+.stc-rt .add { margin-top: 10px; }
+.stc-rt .duty { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--divider-color, #ddd); }
+.stc-rt .duty .opts { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 6px; font-size: 14px; }
+.stc-rt .duty label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+`;
+
+/** Small DOM helper: never uses innerHTML, all text goes through textContent / value. */
+function _el(tag, props = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") n.className = v;
+    else if (k === "text") n.textContent = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (k === "value" || k === "checked" || k === "disabled") n[k] = v;
+    else n.setAttribute(k, v === true ? "" : String(v));
+  }
+  for (const c of kids) if (c !== null && c !== undefined && c !== false) n.append(c);
+  return n;
+}
+/** #rgb / #rrggbb -> #rrggbb, anything else -> null (the native color input only takes hex). */
+function _toHex(v) {
+  if (typeof v !== "string") return null;
+  const s = v.trim();
+  if (/^#[0-9a-f]{6}$/i.test(s)) return s.toLowerCase();
+  const m = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(s);
+  return m ? `#${m[1]}${m[1]}${m[2]}${m[2]}${m[3]}${m[3]}`.toLowerCase() : null;
+}
+
 class StatusTimelineCardEditor extends HTMLElement {
-  setConfig(config) { this._config = config; this._render(); }
-  set hass(hass) { this._hass = hass; if (this._form) this._form.hass = hass; else this._render(); }
+  setConfig(config) {
+    // Ignore the echo of our own config-changed event (keeps focus in the range table).
+    if (this._lastSent && JSON.stringify(config) === this._lastSent) return;
+    this._config = config;
+    this._m = null;
+    this._render();
+  }
+  set hass(hass) {
+    this._hass = hass;
+    if (this._formTop) { this._formTop.hass = hass; this._formBottom.hass = hass; } else this._render();
+  }
 
   _render() {
     if (!this._config || !this._hass) return;
-    if (!this._form) {
-      this._warn = document.createElement("ha-alert");
-      this._warn.setAttribute("alert-type", "error");
-      this._warn.style.cssText = "display:none;margin-bottom:8px";
-      this.appendChild(this._warn);
-      this._note = document.createElement("ha-alert");
-      this._note.setAttribute("alert-type", "info");
-      this._note.style.cssText = "display:none;margin-bottom:8px";
-      this.appendChild(this._note);
-      this._form = document.createElement("ha-form");
-      this._form.computeLabel = (s) => this._labels?.[s.name] ?? LABELS[s.name.replace(/^e\d_/, "")] ?? s.name;
-      this._form.addEventListener("value-changed", (ev) => {
-        ev.stopPropagation();
-        const cfg = fromFormData(ev.detail.value);
-        this._config = cfg;
-        this._refresh();
-        this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: cfg }, bubbles: true, composed: true }));
-      });
-      this.appendChild(this._form);
+    if (!this._formTop) {
+      this.append(_el("style", { text: RT_STYLE }));
+      this._warn = _el("ha-alert", { "alert-type": "error", style: "display:none;margin-bottom:8px" });
+      this._note = _el("ha-alert", { "alert-type": "info", style: "display:none;margin-bottom:8px" });
+      this._formTop = document.createElement("ha-form");
+      this._rt = _el("div", { class: "stc-rt" });
+      this._formBottom = document.createElement("ha-form");
+      for (const f of [this._formTop, this._formBottom]) {
+        f.computeLabel = (s) => this._labels?.[s.name] ?? LABELS[s.name.replace(/^e\d_/, "")] ?? s.name;
+        f.addEventListener("value-changed", (ev) => this._onFormChange(ev));
+      }
+      this.append(this._warn, this._note, this._formTop, this._rt, this._formBottom);
     }
-    this._form.hass = this._hass;
-    this._refresh();
+    this._formTop.hass = this._hass;
+    this._formBottom.hass = this._hass;
+    this._refreshForms();
+    this._buildRangeTable();
+    this._validate();
   }
 
-  /** Rebuilds the schema (fields depend on each entity's mode and ranges) and the form data. */
-  _refresh() {
+  _onFormChange(ev) {
+    ev.stopPropagation();
+    const before = cardMode(this._config);
+    const cfg = fromFormData({ ...ev.detail.value }, this._config);
+    this._config = cfg;
+    this._send();
+    this._refreshForms();
+    if (cardMode(cfg) !== before) { this._m = null; this._buildRangeTable(); }
+    this._validate();
+  }
+
+  _send() {
+    this._lastSent = JSON.stringify(this._config);
+    this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: this._config }, bubbles: true, composed: true }));
+  }
+
+  _refreshForms() {
     this._labels = {};
-    this._form.schema = buildSchema(this._config, this._labels);
-    this._form.data = { ...DEFAULTS, ...toFormData(this._config) };
+    const { top, bottom } = buildSchemas(this._config, this._labels);
+    const data = { ...DEFAULTS, ...toFormData(this._config) };
+    this._formTop.schema = top; this._formTop.data = data;
+    this._formBottom.schema = bottom; this._formBottom.data = data;
+  }
+
+  /* ---------------- range table (multi_range mode) ---------------- */
+
+  _buildRangeTable() {
+    const host = this._rt;
+    host.replaceChildren();
+    if (cardMode(this._config) !== "multi_range") { host.style.display = "none"; return; }
+    host.style.display = "";
+    if (!this._m) this._m = multiSource(this._config);
+    const m = this._m;
+    this._rows = [];
+    const dl = _el("datalist", { id: "stc-status-options" }, _el("option", { value: "ON" }), _el("option", { value: "OFF" }));
+    host.append(dl,
+      _el("div", { class: "hd", text: "Ranges" }),
+      _el("div", { class: "sub", text: "Each range starts where the previous one ends. Status can be ON, OFF or any text; rows with the same status share the color of the first one." }));
+
+    const num = (val, label, set) => _el("input", { type: "number", step: "any", value: _has(val) ? String(val) : "", "aria-label": label,
+      onchange: (ev) => { const t = ev.target.value.trim(); const n = Number(t); if (t === "") set(undefined); else if (Number.isFinite(n)) set(n); else return; this._commit(); } });
+    const op = (val, label, set) => {
+      const s = _el("select", { "aria-label": label, onchange: (ev) => { set(ev.target.value); this._commit(); } },
+        _el("option", { value: "<", text: "<" }), _el("option", { value: "<=", text: "≤" }));
+      s.value = val === "<=" ? "<=" : "<";
+      return s;
+    };
+    const statusIn = (row, fb, label) => _el("input", { type: "text", list: "stc-status-options", value: row.status ?? "", placeholder: fb, "aria-label": label,
+      onchange: (ev) => { const v = ev.target.value.trim(); if (v) row.status = v; else delete row.status; this._commit(true); } });
+    const colorIn = (row, k, label) => _el("input", { type: "color", value: _toHex(resolveStatusColor(row.color)) || RANGE_PALETTE[k % RANGE_PALETTE.length], "aria-label": label,
+      onchange: (ev) => { row.color = ev.target.value; this._commit(); } });
+    const addRow = (key, row, fb, kids) => {
+      const st = statusIn(row, fb, `${fb} status`);
+      const col = colorIn(row, this._rows.length, `${fb} color`);
+      this._rows.push({ key, row, fb, col });
+      host.append(_el("div", { class: "row" }, ...kids, _el("span", { class: "arr", text: "⇒" }), st, col));
+    };
+
+    m.below = m.below && typeof m.below === "object" ? m.below : {};
+    m.above = m.above && typeof m.above === "object" ? m.above : {};
+    addRow("below", m.below, "Below range", [_el("span", { class: "tag", text: "Below" }), _el("span", { class: "auto", "data-auto": "below" })]);
+    m.ranges.forEach((r, k) => {
+      const kids = [_el("span", { class: "tag", text: `Range ${k + 1}` })];
+      if (k === 0) {
+        kids.push(num(r.min, "Range 1 min", (v) => { if (v === undefined) delete r.min; else r.min = v; }),
+          op(r.min_op ?? "<=", "Range 1 min operator", (v) => { if (v === "<") r.min_op = "<"; else delete r.min_op; }));
+      } else {
+        kids.push(_el("span", { class: "auto", "data-auto": `r${k}` }));
+      }
+      kids.push(_el("span", { class: "x", text: "x" }),
+        op(r.max_op ?? "<", `Range ${k + 1} max operator`, (v) => { if (v === "<=") r.max_op = "<="; else delete r.max_op; }),
+        num(r.max, `Range ${k + 1} max`, (v) => { if (v === undefined) delete r.max; else r.max = v; }));
+      addRow(`r${k}`, r, `Range ${k + 1}`, kids);
+      if (m.ranges.length > 1) {
+        host.lastChild.append(_el("button", { type: "button", class: "rm", text: "✕", title: `Remove range ${k + 1}`, "aria-label": `Remove range ${k + 1}`,
+          onclick: () => this._removeRange(k) }));
+      }
+    });
+    addRow("above", m.above, "Above range", [_el("span", { class: "tag", text: "Above" }), _el("span", { class: "auto", "data-auto": "above" })]);
+    host.append(_el("button", { type: "button", class: "add", text: "+ Add range", disabled: m.ranges.length >= MAX_RANGES,
+      title: `Up to ${MAX_RANGES} ranges`, onclick: () => this._addRange() }));
+    this._dutyHost = _el("div", { class: "duty" });
+    host.append(this._dutyHost);
+    this._updateAuto();
+    this._buildDuty();
+  }
+
+  /** Recomputes the read-only limit texts and the shared-color state without rebuilding inputs. */
+  _updateAuto() {
+    const m = this._m;
+    const f = (v) => (_has(v) && Number.isFinite(Number(v)) ? String(Number(v)) : "?");
+    const set = (key, txt) => { const n = this._rt.querySelector(`[data-auto="${key}"]`); if (n) n.textContent = txt; };
+    const r0 = m.ranges[0] || {};
+    set("below", `x ${(r0.min_op ?? "<=") === "<" ? "≤" : "<"} ${f(r0.min)}`);
+    m.ranges.forEach((r, k) => {
+      if (k === 0) return;
+      const p = m.ranges[k - 1];
+      set(`r${k}`, `${f(p.max)} ${(p.max_op ?? "<") === "<=" ? "<" : "≤"}`);
+    });
+    const last = m.ranges[m.ranges.length - 1] || {};
+    set("above", `x ${(last.max_op ?? "<") === "<=" ? ">" : "≥"} ${f(last.max)}`);
+    // Same status -> same color: later rows show (and cannot change) the first row's color
+    const firstOf = {};
+    for (const r of this._rows) {
+      const name = (String(r.row.status ?? "").trim() || r.fb).toLowerCase();
+      const owner = firstOf[name];
+      if (owner) {
+        r.col.disabled = true;
+        r.col.value = owner.col.value;
+        r.col.title = `Same status as ${owner.fb}: uses its color`;
+      } else {
+        firstOf[name] = r;
+        r.col.disabled = false;
+        r.col.title = "";
+      }
+    }
+  }
+
+  _buildDuty() {
+    const host = this._dutyHost;
+    if (!host) return;
+    const m = this._m;
+    const statuses = multiStatuses(m);
+    const sel = toList(m.duty_states, []);
+    host.replaceChildren(_el("div", { class: "hd", text: "Duty cycle (optional)" }),
+      _el("div", { class: "sub", text: "Statuses counted as ON for the total, duty cycle and running indicator. None selected = no duty cycle." }));
+    const opts = _el("div", { class: "opts" });
+    for (const s of statuses) {
+      const cb = _el("input", { type: "checkbox", checked: sel.includes(s.toLowerCase()), onchange: () => {
+        const chosen = [...opts.querySelectorAll("input")].filter((x) => x.checked).map((x) => x.dataset.s);
+        if (chosen.length) m.duty_states = chosen; else delete m.duty_states;
+        this._commit(false, false);
+      } });
+      cb.dataset.s = s;
+      opts.append(_el("label", {}, cb, document.createTextNode(s)));
+    }
+    host.append(opts);
+  }
+
+  _addRange() {
+    const m = this._m;
+    if (m.ranges.length >= MAX_RANGES) return;
+    const last = m.ranges[m.ranges.length - 1] || {};
+    const prevEdge = m.ranges.length > 1 ? m.ranges[m.ranges.length - 2].max : last.min;
+    const step = Number.isFinite(last.max - prevEdge) && last.max > prevEdge ? last.max - prevEdge : 10;
+    m.ranges.push({ ...(Number.isFinite(last.max) ? { max: last.max + step } : {}), status: `Range ${m.ranges.length + 1}` });
+    this._buildRangeTable();
+    this._commit(true);
+  }
+
+  _removeRange(k) {
+    const m = this._m;
+    if (m.ranges.length <= 1) return;
+    if (k === 0) {   // the next range becomes range 1 and keeps the start of the removed one
+      const next = m.ranges[1];
+      if (_has(m.ranges[0].min)) next.min = m.ranges[0].min;
+      if (m.ranges[0].min_op === "<") next.min_op = "<"; else delete next.min_op;
+    }
+    m.ranges.splice(k, 1);
+    m.ranges.forEach((r, j) => { if (j > 0) { delete r.min; delete r.min_op; } });
+    this._buildRangeTable();
+    this._commit(true);
+  }
+
+  /** Writes the range table into the config (card level) and notifies Home Assistant. */
+  _commit(statusesChanged = false, rebuildDuty = true) {
+    const m = this._m;
+    if (statusesChanged && m.duty_states) {   // drop duty statuses that no longer exist
+      const known = multiStatuses(m).map((x) => x.toLowerCase());
+      const list = Array.isArray(m.duty_states) ? m.duty_states : String(m.duty_states).split(",");
+      const kept = list.map((s) => String(s).trim()).filter((s) => s && known.includes(s.toLowerCase()));
+      if (kept.length) m.duty_states = kept; else delete m.duty_states;
+    }
+    const cfg = { ...this._config, mode: "multi_range" };
+    for (const k of MULTI_KEYS) {
+      const v = _clone(m[k]);
+      if (v && typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length) delete cfg[k];
+      else if (_has(v)) cfg[k] = v; else delete cfg[k];
+    }
+    // 2026.12 layout: range keys and display_mode under the entity -> moved to card level
+    cfg.entities = _entList(cfg).slice(0, 1).map((e) => {
+      const o = { ...e };
+      for (const k of [...MULTI_KEYS, "display_mode"]) delete o[k];
+      return o;
+    });
+    delete cfg.entity;
+    this._config = cfg;
+    this._send();
+    this._updateAuto();
+    if (rebuildDuty && statusesChanged) this._buildDuty();
     this._validate();
   }
 
@@ -1482,14 +1728,11 @@ class StatusTimelineCardEditor extends HTMLElement {
     if (!this._warn) return;
     const msgs = [], notes = [];
     try {
-      validateWindow(this._config.day_start ?? DEFAULTS.day_start, this._config.day_end ?? DEFAULTS.day_end, this._config.partial_day);
-    } catch (e) {
-      msgs.push(e.message);
+      const c = resolveConfig(this._config);
+      for (const e of c._entities) notes.push(...(e._notes || []));
+    } catch (err) {
+      msgs.push(err.message);
     }
-    const c = { ...DEFAULTS, ...this._config };
-    normalizeEntities(c).forEach((e, i) => {
-      try { prepareEntityMode(e, i, c); notes.push(...e._notes); } catch (err) { msgs.push(err.message); }
-    });
     const bad = invalidColors(this._config);
     if (bad.length) msgs.push(`Invalid color (ignored, default used): ${bad.join(", ")}. Use e.g. #2196f3, red, rgb(33,150,243) or var(--accent-color).`);
     this._warn.textContent = msgs.join(" ");   // textContent: never parsed as HTML
@@ -1503,7 +1746,7 @@ StatusTimelineCard._helpers = {
   parseTime, validateWindow, computeRows, classify, isRemapped, isNumericRule, buildIntervals, clipToWindow,
   currentPeriod, dutyCycle, formatPct, formatDuration, formatElapsed, normalizeEntities, toFormData, fromFormData,
   sanitizeColor, invalidColors, prepareEntityMode, parseMultiRange, classifyMulti, bandText, smoothIntervals,
-  resolveStatusColor, buildSchema,
+  resolveStatusColor, buildSchema, resolveConfig, cardMode, multiSource,
 };
 
 if (!customElements.get(CARD_TAG)) {
@@ -1513,7 +1756,7 @@ if (!customElements.get(CARD_TAG)) {
   window.customCards.push({
     type: CARD_TAG,
     name: "Status Timeline Card",
-    description: "Daily timelines for up to 3 entities: On/Off, single threshold or multiple ranges with colored statuses, total and duty cycle.",
+    description: "Daily timelines: up to 3 ON/OFF entities (state mapping or threshold) with total and duty cycle, or one entity split into colored ranges.",
     preview: true,
     documentationURL: "https://github.com/Gaudi111/status-timeline-card",
   });
